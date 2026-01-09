@@ -30,6 +30,7 @@ fmt: modernize
 lint:
 	golangci-lint config verify
 	@./backpressure/no-lint-suppress.sh
+	@./backpressure/test-naming.sh
 	golangci-lint run --fix ./...
 
 test:
