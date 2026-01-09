@@ -1,5 +1,6 @@
 # Build output
 /wt
+result
 
 # Test binaries
 *.test
