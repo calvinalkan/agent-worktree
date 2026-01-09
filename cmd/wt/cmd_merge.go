@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,20 +18,21 @@ import (
 
 // Errors for merge command.
 var (
-	errReadingMergeMetadata  = errors.New("reading worktree metadata")
-	errValidatingBranches    = errors.New("validating branches")
-	errCheckingMergeWorktree = errors.New("checking worktree status")
-	errCheckingTargetBranch  = errors.New("checking target branch")
-	errRebasingOnto          = errors.New("rebasing onto")
-	errMergingInto           = errors.New("merging into")
-	errMergeConflict         = errors.New("conflict during rebase")
-	errTargetBranchNotExist  = errors.New("branch does not exist")
-	errAlreadyOnTarget       = errors.New("already on target branch, nothing to merge")
-	errUncommittedChanges    = errors.New("uncommitted changes")
-	errTargetHasChanges      = errors.New("has uncommitted changes")
-	errMergeCancelled        = errors.New("merge cancelled")
-	errAcquiringMergeLock    = errors.New("acquiring merge lock")
-	errMergeLockTimedOut     = errors.New("timed out waiting for merge lock - another merge may be stuck")
+	errReadingMergeMetadata   = errors.New("reading worktree metadata")
+	errValidatingBranches     = errors.New("validating branches")
+	errCheckingMergeWorktree  = errors.New("checking worktree status")
+	errCheckingTargetBranch   = errors.New("checking target branch")
+	errRebasingOnto           = errors.New("rebasing onto")
+	errMergingInto            = errors.New("merging into")
+	errMergeConflict          = errors.New("conflict during rebase")
+	errTargetBranchNotExist   = errors.New("branch does not exist")
+	errAlreadyOnTarget        = errors.New("already on target branch, nothing to merge")
+	errUncommittedChanges     = errors.New("uncommitted changes")
+	errTargetHasChanges       = errors.New("has uncommitted changes")
+	errMergeCancelled         = errors.New("merge cancelled")
+	errAcquiringMergeLock     = errors.New("acquiring merge lock")
+	errMergeLockTimedOut      = errors.New("timed out waiting for merge lock - another merge may be stuck")
+	errCannotDeleteFromInside = errors.New("cannot delete worktree while running from inside it")
 )
 
 // MergeCmd returns the merge command.
@@ -125,6 +128,21 @@ func execMerge(
 	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errReadingMergeMetadata, err)
+	}
+
+	// Find the worktree root (may differ from cfg.EffectiveCwd if in subdirectory)
+	wtRoot, err := findWorktreeRoot(fsys, cfg.EffectiveCwd)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errReadingMergeMetadata, err)
+	}
+
+	// Check if running from inside the worktree being merged
+	// If --keep is not set, we'd try to delete our own cwd which breaks the shell
+	if !keep {
+		processCwd, cwdErr := os.Getwd()
+		if cwdErr == nil && isInsidePath(processCwd, wtRoot) {
+			return formatInsideWorktreeError(wtRoot, mainRepoRoot)
+		}
 	}
 
 	// Get git common directory for lock file
@@ -423,4 +441,68 @@ func printDryRun(
 // Placed in git common directory so all worktrees share the same lock.
 func mergeLockPath(gitCommonDir string) string {
 	return gitCommonDir + "/wt-merge.lock"
+}
+
+// isInsidePath checks if child is inside (or equal to) parent directory.
+// Both paths should be absolute.
+func isInsidePath(child, parent string) bool {
+	// Clean and normalize paths
+	child = filepath.Clean(child)
+	parent = filepath.Clean(parent)
+
+	// Exact match
+	if child == parent {
+		return true
+	}
+
+	// Check if child is a subdirectory of parent
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+
+	// If relative path starts with "..", child is outside parent
+	return !strings.HasPrefix(rel, "..")
+}
+
+// insideWorktreeError wraps the static error with detailed resolution hints.
+type insideWorktreeError struct {
+	wtPath       string
+	mainRepoRoot string
+}
+
+func (e *insideWorktreeError) Error() string {
+	var sb strings.Builder
+
+	sb.WriteString("error: ")
+	sb.WriteString(errCannotDeleteFromInside.Error())
+	sb.WriteString("\n\n")
+	sb.WriteString("The current directory is inside the worktree being merged. Deleting it\n")
+	sb.WriteString("would leave your shell in a broken state.\n\n")
+	sb.WriteString("Either:\n")
+	sb.WriteString("  1. Run with --keep to preserve the worktree after merge:\n")
+	sb.WriteString("       wt merge --keep\n")
+	sb.WriteString("     Then cleanup later from the main repo:\n")
+	sb.WriteString("       cd ")
+	sb.WriteString(e.mainRepoRoot)
+	sb.WriteString("\n")
+	sb.WriteString("       wt remove <name> --with-branch\n\n")
+	sb.WriteString("  2. Or cd to the main repo first, then run:\n")
+	sb.WriteString("       cd ")
+	sb.WriteString(e.mainRepoRoot)
+	sb.WriteString("\n")
+	sb.WriteString("       wt merge -C ")
+	sb.WriteString(e.wtPath)
+
+	return sb.String()
+}
+
+func (e *insideWorktreeError) Unwrap() error {
+	return errCannotDeleteFromInside
+}
+
+// formatInsideWorktreeError returns a detailed error message explaining the problem
+// and how to resolve it.
+func formatInsideWorktreeError(wtPath, mainRepoRoot string) error {
+	return &insideWorktreeError{wtPath: wtPath, mainRepoRoot: mainRepoRoot}
 }

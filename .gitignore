@@ -8,3 +8,4 @@ result
 .tickets/.cache
 
 .tickets/.locks/
+wt-test-binary

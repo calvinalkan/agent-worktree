@@ -1,7 +1,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -879,5 +882,263 @@ func Test_Merge_Includes_Merge_In_Global_Commands(t *testing.T) {
 
 	if !foundMerge {
 		t.Error("merge command should be listed in global help")
+	}
+}
+
+// testBinaryOnce ensures we only build the test binary once.
+var testBinaryOnce sync.Once
+
+// testBinaryPath is the path to the built test binary.
+var testBinaryPath string
+
+// errTestBinaryBuild captures any error during build.
+var errTestBinaryBuild error
+
+// errBuildFailed is the sentinel error for build failures.
+var errBuildFailed = errors.New("failed to build test binary")
+
+// buildTestBinary builds the wt binary for testing. Safe to call multiple times.
+func buildTestBinary(t *testing.T) string {
+	t.Helper()
+
+	testBinaryOnce.Do(func() {
+		// Get the module root
+		gitCmd := testGitCmd("rev-parse", "--show-toplevel")
+
+		out, err := gitCmd.Output()
+		if err != nil {
+			errTestBinaryBuild = fmt.Errorf("%w: %w", errBuildFailed, err)
+
+			return
+		}
+
+		repoRoot := strings.TrimSpace(string(out))
+		testBinaryPath = filepath.Join(repoRoot, "wt-test-binary")
+
+		buildCmd := exec.Command("go", "build", "-o", testBinaryPath, "./cmd/wt")
+		buildCmd.Dir = repoRoot
+
+		buildOutput, buildErr := buildCmd.CombinedOutput()
+		if buildErr != nil {
+			errTestBinaryBuild = fmt.Errorf("%w: %s", errBuildFailed, string(buildOutput))
+		}
+	})
+
+	if errTestBinaryBuild != nil {
+		t.Fatalf("failed to build test binary: %v", errTestBinaryBuild)
+	}
+
+	return testBinaryPath
+}
+
+// runWtFromDir runs the wt binary from a specific directory using a subprocess.
+// This properly tests the real-world scenario where the shell's cwd matters.
+func runWtFromDir(t *testing.T, dir string, args ...string) (string, string, int) {
+	t.Helper()
+
+	binPath := buildTestBinary(t)
+
+	cmd := exec.Command(binPath, args...)
+	cmd.Dir = dir
+
+	// Filter out git env vars that might be inherited from pre-commit hooks
+	cmd.Env = filterTestGitEnv(os.Environ())
+
+	var stdout, stderr strings.Builder
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+
+	exitCode := 0
+
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			t.Fatalf("failed to run wt: %v", err)
+		}
+	}
+
+	return stdout.String(), stderr.String(), exitCode
+}
+
+// Test_Merge_From_Inside_Worktree_Without_Keep_Fails verifies that running
+// wt merge from inside the worktree without --keep fails with a helpful error.
+// This protects users from leaving their shell in a broken state.
+func Test_Merge_From_Inside_Worktree_Without_Keep_Fails(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	// Create a worktree
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "feature-branch")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	// Make a commit in the worktree so merge has something to do
+	gitCommitInDir(t, wtPath, "feature.txt", "feature content", "Add feature")
+
+	// Run merge FROM INSIDE the worktree using subprocess
+	// This simulates the real user scenario where their shell is inside the worktree
+	stdout, stderr, code = runWtFromDir(t, wtPath, "--config", "../config.json", "merge")
+
+	if code != 1 {
+		t.Errorf("expected exit code 1, got %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+
+	// Verify error message contains helpful information
+	AssertContains(t, stderr, "cannot delete worktree while running from inside it")
+	AssertContains(t, stderr, "current directory is inside the worktree")
+	AssertContains(t, stderr, "--keep")
+	AssertContains(t, stderr, "wt merge --keep")
+	AssertContains(t, stderr, "wt remove")
+	AssertContains(t, stderr, "wt merge -C")
+
+	// Verify worktree still exists (nothing was deleted)
+	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
+		t.Error("worktree should still exist - merge should have failed before any changes")
+	}
+
+	// Verify commit is NOT on master (merge did not happen)
+	if gitBranchContainsFile(t, c.Dir, "master", "feature.txt") {
+		t.Error("feature.txt should NOT be on master - merge should have been blocked")
+	}
+}
+
+// Test_Merge_From_Inside_Worktree_With_Keep_Succeeds verifies that running
+// wt merge --keep from inside the worktree works correctly.
+func Test_Merge_From_Inside_Worktree_With_Keep_Succeeds(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	// Create a worktree
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "feature-branch")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	// Make a commit in the worktree
+	gitCommitInDir(t, wtPath, "feature.txt", "feature content", "Add feature")
+
+	// Run merge --keep FROM INSIDE the worktree using subprocess
+	stdout, stderr, code = runWtFromDir(t, wtPath, "--config", "../config.json", "merge", "--keep")
+
+	if code != 0 {
+		t.Errorf("expected exit code 0, got %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+
+	AssertContains(t, stdout, "Merged feature-branch into master")
+	AssertContains(t, stdout, "Worktree kept:")
+
+	// Verify worktree still exists (--keep preserved it)
+	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
+		t.Error("worktree should still exist with --keep flag")
+	}
+
+	// Verify commit IS on master (merge succeeded)
+	if !gitBranchContainsFile(t, c.Dir, "master", "feature.txt") {
+		t.Error("feature.txt should be on master after successful merge")
+	}
+}
+
+// Test_Merge_From_Outside_Worktree_Without_Keep_Succeeds verifies that running
+// wt merge -C /path/to/worktree from outside the worktree works correctly.
+// This is the recommended pattern when not using --keep.
+func Test_Merge_From_Outside_Worktree_Without_Keep_Succeeds(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	// Create a worktree
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "feature-branch")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	// Make a commit in the worktree
+	gitCommitInDir(t, wtPath, "feature.txt", "feature content", "Add feature")
+
+	// Run merge FROM OUTSIDE the worktree using -C flag
+	// c.Dir is the main repo directory (outside the worktree)
+	// This uses --cwd which simulates running with -C from outside
+	stdout, stderr, code = c.RunInDir(wtPath, "--config", filepath.Join(c.Dir, "config.json"), "merge")
+
+	if code != 0 {
+		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
+	}
+
+	AssertContains(t, stdout, "Merged feature-branch into master")
+	AssertContains(t, stdout, "Removed worktree:")
+	AssertContains(t, stdout, "Deleted branch: feature-branch")
+
+	// Verify worktree is removed (cleanup succeeded)
+	if c.FileExists("worktrees/feature-branch") {
+		t.Error("worktree should be removed after merge from outside")
+	}
+
+	// Verify commit IS on master (merge succeeded)
+	if !gitBranchContainsFile(t, c.Dir, "master", "feature.txt") {
+		t.Error("feature.txt should be on master after successful merge")
+	}
+}
+
+// Test_Merge_From_Subdirectory_Inside_Worktree_Fails_Early verifies that
+// running wt merge from a subdirectory inside the worktree fails because
+// readWorktreeInfo expects to be at the worktree root. This is existing behavior,
+// not related to the inside-worktree check, but we test it to document the behavior.
+func Test_Merge_From_Subdirectory_Inside_Worktree_Fails_Early(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	// Create a worktree
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "feature-branch")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	// Create a subdirectory inside the worktree
+	subDir := filepath.Join(wtPath, "src", "pkg")
+
+	err := os.MkdirAll(subDir, 0o750)
+	if err != nil {
+		t.Fatalf("failed to create subdirectory: %v", err)
+	}
+
+	// Make a commit in the worktree
+	gitCommitInDir(t, wtPath, "src/pkg/main.go", "package main", "Add main.go")
+
+	// Run merge FROM INSIDE a subdirectory of the worktree using subprocess
+	// This fails early because readWorktreeInfo expects to be at worktree root
+	stdout, stderr, code = runWtFromDir(t, subDir, "--config", "../../../config.json", "merge")
+
+	if code != 1 {
+		t.Errorf("expected exit code 1, got %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+
+	// Should fail with "not a wt-managed worktree" because .wt/worktree.json
+	// isn't found from the subdirectory
+	AssertContains(t, stderr, "not a wt-managed worktree")
+
+	// Verify worktree still exists
+	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
+		t.Error("worktree should still exist - merge should have failed early")
 	}
 }
