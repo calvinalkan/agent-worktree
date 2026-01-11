@@ -60,6 +60,16 @@ func testGitCmd(args ...string) *exec.Cmd {
 	return cmd
 }
 
+// testGitCmdInDir creates a git command with filtered environment and working directory.
+// Uses cmd.Dir instead of -C flag so child processes inherit the correct CWD.
+func testGitCmdInDir(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = filterTestGitEnv(os.Environ())
+
+	return cmd
+}
+
 // writeTestFile writes content to a file for testing purposes.
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()

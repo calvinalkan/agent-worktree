@@ -79,14 +79,14 @@ func Test_Remove_Removes_Worktree_Successfully(t *testing.T) {
 	}
 
 	// Remove the worktree (use --with-branch to avoid prompt, --force because new worktrees have uncommitted files)
-	stdout, stderr, code = c.Run("--config", "config.json", "remove", "test-wt", "--with-branch", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "test-wt", "--with-branch", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: test-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: test-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/test-wt") {
@@ -154,14 +154,14 @@ func Test_Remove_Force_Removes_Dirty_Worktree(t *testing.T) {
 	}
 
 	// Remove with --force
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "dirty-wt", "--force", "--with-branch")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "dirty-wt", "--force", "--with-branch")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: dirty-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: dirty-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/dirty-wt") {
@@ -192,7 +192,7 @@ func Test_Remove_Without_WithBranch_Keeps_Branch(t *testing.T) {
 	}
 
 	// Should show worktree removal but not branch deletion
-	AssertContains(t, stdout, "Removed worktree:")
+	AssertContains(t, stderr, "Removed worktree:")
 	AssertNotContains(t, stdout, "Deleted branch:")
 
 	// Verify worktree is gone
@@ -220,14 +220,14 @@ func Test_Remove_WithBranch_Deletes_Branch(t *testing.T) {
 	}
 
 	// Remove with --with-branch (use --force because new worktrees have uncommitted files)
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "delete-branch-wt", "--with-branch", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "delete-branch-wt", "--with-branch", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: delete-branch-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: delete-branch-wt")
 }
 
 func Test_Remove_Short_Flag_F_Works_Same_As_Force(t *testing.T) {
@@ -254,14 +254,14 @@ func Test_Remove_Short_Flag_F_Works_Same_As_Force(t *testing.T) {
 	}
 
 	// Remove with -f short flag (should work same as --force)
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "short-f-wt", "-f", "-b")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "short-f-wt", "-f", "-b")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: short-f-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: short-f-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/short-f-wt") {
@@ -284,15 +284,15 @@ func Test_Remove_Short_Flag_B_Works_Same_As_WithBranch(t *testing.T) {
 	}
 
 	// Remove with -b short flag (should work same as --with-branch)
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "short-b-wt", "-b", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "short-b-wt", "-b", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
 	// Should show both worktree removal and branch deletion because -b was used
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: short-b-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: short-b-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/short-b-wt") {
@@ -323,14 +323,14 @@ echo "WT_PATH=$WT_PATH" >> "` + hookMarker + `"
 	}
 
 	// Remove the worktree (use --force because new worktrees have uncommitted files)
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "hook-test-wt", "--with-branch", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "hook-test-wt", "--with-branch", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: hook-test-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: hook-test-wt")
 
 	// Verify hook ran
 	if !c.FileExists("hook-ran.txt") {
@@ -490,7 +490,7 @@ func Test_Remove_Works_With_Manual_Worktree_Directory(t *testing.T) {
 	// Create a real git worktree using git command
 	wtPath := filepath.Join(wtBaseDir, "manual-wt")
 
-	cmd := testGitCmd("-C", c.Dir, "worktree", "add", "-b", "manual-wt", wtPath, "master")
+	cmd := testGitCmdInDir(c.Dir, "worktree", "add", "-b", "manual-wt", wtPath, "master")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -514,14 +514,14 @@ func Test_Remove_Works_With_Manual_Worktree_Directory(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Remove the worktree (use --force because the worktree has uncommitted .wt/worktree.json)
-	stdout, stderr, code := c.Run("--config", "config.json", "remove", "manual-wt", "--with-branch", "--force")
+	_, stderr, code := c.Run("--config", "config.json", "remove", "manual-wt", "--with-branch", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: manual-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: manual-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/manual-wt") {
@@ -576,14 +576,14 @@ func Test_Remove_Alias_Rm_Works(t *testing.T) {
 	}
 
 	// Remove using the 'rm' alias (use --force because new worktrees have uncommitted files)
-	stdout, stderr, code := c.Run("--config", "config.json", "rm", "alias-test-wt", "--with-branch", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "rm", "alias-test-wt", "--with-branch", "--force")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: alias-test-wt")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: alias-test-wt")
 
 	// Verify worktree is gone
 	if c.FileExists("worktrees/alias-test-wt") {

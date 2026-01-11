@@ -27,6 +27,10 @@ var (
 	ErrGitBranchCheck    = errors.New("checking branch")
 	ErrGitConflictCheck  = errors.New("checking conflicts")
 	ErrGitCommitCount    = errors.New("counting commits")
+	ErrGitFetch          = errors.New("fetching from remote")
+	ErrGitPush           = errors.New("pushing to remote")
+	ErrGitRemoteCheck    = errors.New("checking remote")
+	ErrGitRefCheck       = errors.New("checking ref")
 )
 
 // Git provides git operations with explicit environment control.
@@ -45,7 +49,7 @@ func NewGit(env []string) *Git {
 // RepoRoot returns the repository root directory.
 // Returns error if not in a git repository.
 func (g *Git) RepoRoot(ctx context.Context, cwd string) (string, error) {
-	cmd := g.newCmdContext(ctx, "-C", cwd, "rev-parse", "--show-toplevel")
+	cmd := g.newCmdInDir(ctx, cwd, "rev-parse", "--show-toplevel")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -60,7 +64,7 @@ func (g *Git) RepoRoot(ctx context.Context, cwd string) (string, error) {
 // the main repository's .git directory, ensuring all worktrees
 // share the same lock files.
 func (g *Git) GitCommonDir(ctx context.Context, cwd string) (string, error) {
-	cmd := g.newCmdContext(ctx, "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd := g.newCmdInDir(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -86,7 +90,7 @@ func (g *Git) MainRepoRoot(ctx context.Context, cwd string) (string, error) {
 
 // CurrentBranch returns the current branch name.
 func (g *Git) CurrentBranch(ctx context.Context, cwd string) (string, error) {
-	cmd := g.newCmdContext(ctx, "-C", cwd, "branch", "--show-current")
+	cmd := g.newCmdInDir(ctx, cwd, "branch", "--show-current")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -100,7 +104,7 @@ func (g *Git) CurrentBranch(ctx context.Context, cwd string) (string, error) {
 // including modified tracked files and untracked files.
 // Use this for checking before deleting a worktree (user might lose work).
 func (g *Git) IsDirty(ctx context.Context, path string) (bool, error) {
-	cmd := g.newCmdContext(ctx, "-C", path, "status", "--porcelain")
+	cmd := g.newCmdInDir(ctx, path, "status", "--porcelain")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -116,7 +120,7 @@ func (g *Git) IsDirty(ctx context.Context, path string) (bool, error) {
 // Use this for checking if a worktree is safe to merge into.
 func (g *Git) HasUncommittedTrackedChanges(ctx context.Context, path string) (bool, error) {
 	// Use -uno to exclude untracked files from the status
-	cmd := g.newCmdContext(ctx, "-C", path, "status", "--porcelain", "-uno")
+	cmd := g.newCmdInDir(ctx, path, "status", "--porcelain", "-uno")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -128,7 +132,7 @@ func (g *Git) HasUncommittedTrackedChanges(ctx context.Context, path string) (bo
 
 // WorktreeAdd creates a new worktree with a new branch.
 func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
-	cmd := g.newCmdContext(ctx, "-C", repoRoot, "worktree", "add", "-b", branch, wtPath, baseBranch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "-b", branch, wtPath, baseBranch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -140,12 +144,12 @@ func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBra
 
 // WorktreeRemove removes a worktree.
 func (g *Git) WorktreeRemove(ctx context.Context, repoRoot, wtPath string, force bool) error {
-	args := []string{"-C", repoRoot, "worktree", "remove", wtPath}
+	args := []string{"worktree", "remove", wtPath}
 	if force {
 		args = append(args, "--force")
 	}
 
-	cmd := g.newCmdContext(ctx, args...)
+	cmd := g.newCmdInDir(ctx, repoRoot, args...)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -157,7 +161,7 @@ func (g *Git) WorktreeRemove(ctx context.Context, repoRoot, wtPath string, force
 
 // WorktreePrune prunes stale worktree metadata.
 func (g *Git) WorktreePrune(ctx context.Context, repoRoot string) error {
-	cmd := g.newCmdContext(ctx, "-C", repoRoot, "worktree", "prune")
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "prune")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -174,7 +178,7 @@ func (g *Git) BranchDelete(ctx context.Context, repoRoot, branch string, force b
 		flag = "-D"
 	}
 
-	cmd := g.newCmdContext(ctx, "-C", repoRoot, "branch", flag, branch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "branch", flag, branch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -186,7 +190,7 @@ func (g *Git) BranchDelete(ctx context.Context, repoRoot, branch string, force b
 
 // WorktreeList returns paths of all worktrees for the repo.
 func (g *Git) WorktreeList(ctx context.Context, repoRoot string) ([]string, error) {
-	cmd := g.newCmdContext(ctx, "-C", repoRoot, "worktree", "list", "--porcelain")
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "list", "--porcelain")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -212,12 +216,12 @@ func (g *Git) ChangedFiles(ctx context.Context, cwd string) ([]string, error) {
 	files := make(map[string]struct{})
 
 	// Get staged and unstaged changes compared to HEAD
-	cmd := g.newCmdContext(ctx, "-C", cwd, "diff", "--name-only", "HEAD")
+	cmd := g.newCmdInDir(ctx, cwd, "diff", "--name-only", "HEAD")
 
 	out, err := cmd.Output()
 	if err != nil {
 		// HEAD might not exist (initial commit), try without HEAD
-		cmd = g.newCmdContext(ctx, "-C", cwd, "diff", "--name-only")
+		cmd = g.newCmdInDir(ctx, cwd, "diff", "--name-only")
 
 		out, err = cmd.Output()
 		if err != nil {
@@ -232,7 +236,7 @@ func (g *Git) ChangedFiles(ctx context.Context, cwd string) ([]string, error) {
 	}
 
 	// Get staged files (in case some are only staged, not yet in HEAD)
-	cmd = g.newCmdContext(ctx, "-C", cwd, "diff", "--cached", "--name-only")
+	cmd = g.newCmdInDir(ctx, cwd, "diff", "--cached", "--name-only")
 
 	out, err = cmd.Output()
 	if err != nil {
@@ -246,7 +250,7 @@ func (g *Git) ChangedFiles(ctx context.Context, cwd string) ([]string, error) {
 	}
 
 	// Get untracked files (respecting .gitignore)
-	cmd = g.newCmdContext(ctx, "-C", cwd, "ls-files", "--others", "--exclude-standard")
+	cmd = g.newCmdInDir(ctx, cwd, "ls-files", "--others", "--exclude-standard")
 
 	out, err = cmd.Output()
 	if err != nil {
@@ -269,7 +273,7 @@ func (g *Git) ChangedFiles(ctx context.Context, cwd string) ([]string, error) {
 
 // BranchExists checks if a branch exists.
 func (g *Git) BranchExists(ctx context.Context, dir, branch string) (bool, error) {
-	cmd := g.newCmdContext(ctx, "-C", dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	cmd := g.newCmdInDir(ctx, dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 
 	err := cmd.Run()
 	if err != nil {
@@ -288,7 +292,7 @@ func (g *Git) BranchExists(ctx context.Context, dir, branch string) (bool, error
 // FindWorktreeForBranch returns the worktree path that has the given branch checked out.
 // Returns empty string if the branch is not checked out in any worktree.
 func (g *Git) FindWorktreeForBranch(ctx context.Context, dir, branch string) (string, error) {
-	cmd := g.newCmdContext(ctx, "-C", dir, "worktree", "list", "--porcelain")
+	cmd := g.newCmdInDir(ctx, dir, "worktree", "list", "--porcelain")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -317,7 +321,7 @@ func (g *Git) FindWorktreeForBranch(ctx context.Context, dir, branch string) (st
 
 // Rebase rebases the current branch onto the target branch.
 func (g *Git) Rebase(ctx context.Context, dir, target string) error {
-	cmd := g.newCmdContext(ctx, "-C", dir, "rebase", target)
+	cmd := g.newCmdInDir(ctx, dir, "rebase", target)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -329,7 +333,7 @@ func (g *Git) Rebase(ctx context.Context, dir, target string) error {
 
 // RebaseAbort aborts an in-progress rebase.
 func (g *Git) RebaseAbort(ctx context.Context, dir string) error {
-	cmd := g.newCmdContext(ctx, "-C", dir, "rebase", "--abort")
+	cmd := g.newCmdInDir(ctx, dir, "rebase", "--abort")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -341,7 +345,7 @@ func (g *Git) RebaseAbort(ctx context.Context, dir string) error {
 
 // ConflictingFiles returns the list of files with merge conflicts.
 func (g *Git) ConflictingFiles(ctx context.Context, dir string) ([]string, error) {
-	cmd := g.newCmdContext(ctx, "-C", dir, "diff", "--name-only", "--diff-filter=U")
+	cmd := g.newCmdInDir(ctx, dir, "diff", "--name-only", "--diff-filter=U")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -362,12 +366,12 @@ func (g *Git) ConflictingFiles(ctx context.Context, dir string) ([]string, error
 // Merge merges a branch into the current branch.
 // If ffOnly is true, only fast-forward merges are allowed.
 func (g *Git) Merge(ctx context.Context, dir, branch string, ffOnly bool) error {
-	args := []string{"-C", dir, "merge", branch}
+	args := []string{"merge", branch}
 	if ffOnly {
 		args = append(args, "--ff-only")
 	}
 
-	cmd := g.newCmdContext(ctx, args...)
+	cmd := g.newCmdInDir(ctx, dir, args...)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -383,7 +387,7 @@ func (g *Git) Merge(ctx context.Context, dir, branch string, ffOnly bool) error 
 // This is purely local - no network calls, no remote interaction.
 func (g *Git) PushLocal(ctx context.Context, dir, sourceBranch, targetBranch string) error {
 	refspec := sourceBranch + ":" + targetBranch
-	cmd := g.newCmdContext(ctx, "-C", dir, "push", ".", refspec)
+	cmd := g.newCmdInDir(ctx, dir, "push", ".", refspec)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -395,7 +399,7 @@ func (g *Git) PushLocal(ctx context.Context, dir, sourceBranch, targetBranch str
 
 // CommitsBetween returns the number of commits on branch that are not on target.
 func (g *Git) CommitsBetween(ctx context.Context, dir, target, branch string) (int, error) {
-	cmd := g.newCmdContext(ctx, "-C", dir, "rev-list", "--count", target+".."+branch)
+	cmd := g.newCmdInDir(ctx, dir, "rev-list", "--count", target+".."+branch)
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -412,9 +416,75 @@ func (g *Git) CommitsBetween(ctx context.Context, dir, target, branch string) (i
 	return count, nil
 }
 
-// newCmdContext creates an exec.Cmd for git with the configured environment and context.
-func (g *Git) newCmdContext(ctx context.Context, args ...string) *exec.Cmd {
+// Fetch fetches from a remote.
+func (g *Git) Fetch(ctx context.Context, dir, remote string) error {
+	cmd := g.newCmdInDir(ctx, dir, "fetch", remote)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitFetch, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// PushForceWithLease pushes the current HEAD to a remote branch using --force-with-lease.
+// This is safe for pushing rebased branches: it fails if the remote branch has moved
+// since the last fetch, preventing accidental overwrites.
+func (g *Git) PushForceWithLease(ctx context.Context, dir, remote, branch string) error {
+	refspec := "HEAD:" + branch
+	cmd := g.newCmdInDir(ctx, dir, "push", "--force-with-lease", remote, refspec)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitPush, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// RemoteExists checks if a remote exists.
+func (g *Git) RemoteExists(ctx context.Context, dir, remote string) (bool, error) {
+	cmd := g.newCmdInDir(ctx, dir, "remote", "get-url", remote)
+
+	err := cmd.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			// Exit code non-zero means remote doesn't exist
+			return false, nil
+		}
+
+		return false, fmt.Errorf("%w: %w", ErrGitRemoteCheck, err)
+	}
+
+	return true, nil
+}
+
+// RefExists checks if a ref exists (e.g., origin/main, refs/heads/foo).
+func (g *Git) RefExists(ctx context.Context, dir, ref string) (bool, error) {
+	cmd := g.newCmdInDir(ctx, dir, "rev-parse", "--verify", "--quiet", ref)
+
+	err := cmd.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			// Exit code non-zero means ref doesn't exist
+			return false, nil
+		}
+
+		return false, fmt.Errorf("%w: %w", ErrGitRefCheck, err)
+	}
+
+	return true, nil
+}
+
+// newCmdInDir creates an exec.Cmd for git with the configured environment,
+// context, and working directory. Using cmd.Dir instead of -C flag ensures
+// child processes spawned by git inherit the correct working directory.
+func (g *Git) newCmdInDir(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
 	cmd.Env = g.env
 	cmd.Err = nil // Clear exec.ErrDot - use git from PATH, not ./git in current dir
 

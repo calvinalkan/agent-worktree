@@ -80,10 +80,11 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 	// Create all commands
 	commands := []*Command{
 		CreateCmd(cfg, fsys, git, env),
-		LsCmd(cfg, fsys, git),
-		InfoCmd(cfg, fsys, git),
+		LsCmd(cfg, fsys, git, env),
+		InfoCmd(cfg, fsys, git, env),
 		RemoveCmd(cfg, fsys, git, env),
 		MergeCmd(cfg, fsys, git, env),
+		PushCmd(cfg, fsys, git, env),
 		InitCmd(),
 	}
 
@@ -382,11 +383,23 @@ func getUserConfigPath(env map[string]string) string {
 }
 
 // ExpandPath expands ~ to home directory.
-func ExpandPath(path string) string {
+// If env is provided and contains HOME, uses that; otherwise falls back to os.UserHomeDir().
+func ExpandPath(path string, env map[string]string) string {
 	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path
+		var home string
+
+		if env != nil {
+			// Allow custom home in e2e tests.
+			home = env["HOME"]
+		}
+
+		if home == "" {
+			var err error
+
+			home, err = os.UserHomeDir()
+			if err != nil {
+				return path
+			}
 		}
 
 		return filepath.Join(home, path[2:])
@@ -439,8 +452,8 @@ func getRepoName(repoRoot string) string {
 //
 //	base=../worktrees, main-repo=/code/myapp, name=swift-fox
 //	  => /code/worktrees/swift-fox
-func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string) string {
-	base := ExpandPath(cfg.Base)
+func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string, env map[string]string) string {
+	base := ExpandPath(cfg.Base, env)
 
 	if IsAbsolutePath(cfg.Base) {
 		// Absolute: include repo name in path
@@ -456,8 +469,8 @@ func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string) string {
 
 // resolveWorktreeBaseDir returns the directory containing worktrees for a repo.
 // Used by list/delete to find existing worktrees.
-func resolveWorktreeBaseDir(cfg Config, mainRepoRoot string) string {
-	base := ExpandPath(cfg.Base)
+func resolveWorktreeBaseDir(cfg Config, mainRepoRoot string, env map[string]string) string {
+	base := ExpandPath(cfg.Base, env)
 
 	if IsAbsolutePath(cfg.Base) {
 		repoName := getRepoName(mainRepoRoot)

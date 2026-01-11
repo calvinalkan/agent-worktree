@@ -44,7 +44,7 @@ func Test_Create_Creates_Worktree_With_Defaults(t *testing.T) {
 	}
 
 	// Check output format
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 	AssertContains(t, stdout, "name:")
 	AssertContains(t, stdout, "agent_id:")
 	AssertContains(t, stdout, "id:")
@@ -297,13 +297,13 @@ echo "hook ran with WT_NAME=$WT_NAME" > "$WT_PATH/hook-marker.txt"
 
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--name", "hook-test")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--name", "hook-test")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 
 	// Verify hook ran by checking marker file
 	markerPath := filepath.Join("worktrees", "hook-test", "hook-marker.txt")
@@ -479,13 +479,13 @@ func Test_Create_With_Changes_Flag_Is_Accepted(t *testing.T) {
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// The flag should be accepted (even if not fully implemented yet)
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "with-changes-test")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "with-changes-test")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 }
 
 func Test_Create_Worktree_Is_Valid_Git_Worktree(t *testing.T) {
@@ -496,12 +496,12 @@ func Test_Create_Worktree_Is_Valid_Git_Worktree(t *testing.T) {
 
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--name", "valid-wt")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--name", "valid-wt")
 	if code != 0 {
 		t.Fatalf("create failed: %s", stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 
 	// Verify it's a valid git worktree by running git status in it
 	wtPath := filepath.Join(cli.Dir, "worktrees", "valid-wt")
@@ -744,13 +744,13 @@ func Test_Create_With_Changes_Copies_Modified_Tracked_File(t *testing.T) {
 	// Modify an existing tracked file
 	cli.WriteFile("README.md", "# Modified content\n")
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-modified")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-modified")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 
 	// Verify the modified file was copied
 	copiedContent := cli.ReadFile(filepath.Join("worktrees", "wt-modified", "README.md"))
@@ -770,13 +770,13 @@ func Test_Create_With_Changes_Copies_Untracked_File(t *testing.T) {
 	// Create a new untracked file
 	cli.WriteFile("new-file.txt", "new untracked content\n")
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-untracked")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-untracked")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 
 	// Verify the untracked file was copied
 	copiedContent := cli.ReadFile(filepath.Join("worktrees", "wt-untracked", "new-file.txt"))
@@ -804,13 +804,13 @@ func Test_Create_With_Changes_Copies_Staged_File(t *testing.T) {
 		t.Fatalf("failed to stage file: %v\n%s", err, out)
 	}
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-staged")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-staged")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 
 	// Verify the staged file was copied
 	copiedContent := cli.ReadFile(filepath.Join("worktrees", "wt-staged", "staged-file.txt"))
@@ -989,13 +989,13 @@ func Test_Create_With_Changes_No_Changes_Succeeds(t *testing.T) {
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create worktree with --with-changes when there are no changes
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-no-changes")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--with-changes", "--name", "wt-no-changes")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 }
 
 // Tests for rollback error handling with errors.Join
@@ -1662,7 +1662,7 @@ func Test_Create_Warns_When_Exclude_File_Not_Writable(t *testing.T) {
 
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--name", "warn-test")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--name", "warn-test")
 
 	// Should still succeed (warning is non-blocking)
 	if code != 0 {
@@ -1675,7 +1675,7 @@ func Test_Create_Warns_When_Exclude_File_Not_Writable(t *testing.T) {
 	AssertContains(t, stderr, "manually")
 
 	// Worktree should still be created
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 }
 
 func Test_Create_Warns_When_Exclude_File_Not_Readable(t *testing.T) {
@@ -1699,7 +1699,7 @@ func Test_Create_Warns_When_Exclude_File_Not_Readable(t *testing.T) {
 
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
-	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--name", "unreadable-test")
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--name", "unreadable-test")
 
 	// Should still succeed (warning is non-blocking)
 	if code != 0 {
@@ -1711,7 +1711,7 @@ func Test_Create_Warns_When_Exclude_File_Not_Readable(t *testing.T) {
 	AssertContains(t, stderr, "manually")
 
 	// Worktree should still be created
-	AssertContains(t, stdout, "Created worktree:")
+	AssertContains(t, stderr, "Created worktree:")
 }
 
 // Tests for --json flag

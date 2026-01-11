@@ -39,7 +39,7 @@ func Test_generateAgentID_Avoids_Existing_Names(t *testing.T) {
 	t.Parallel()
 
 	// Generate several IDs and ensure no duplicates
-	existing := []string{}
+	existing := make([]string, 0, 20)
 
 	for range 20 {
 		agentID, err := generateAgentID(existing)

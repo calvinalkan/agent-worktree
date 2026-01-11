@@ -39,7 +39,7 @@ func Test_FullWorkflow_Create_List_Info_Delete(t *testing.T) {
 	wtPathA := extractPath(createOut)
 
 	// Step 2: Create a develop branch and second worktree from it
-	cmd := testGitCmd("-C", c.Dir, "branch", testBranchDevelop)
+	cmd := testGitCmdInDir(c.Dir, "branch", testBranchDevelop)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -106,13 +106,13 @@ func Test_FullWorkflow_Create_List_Info_Delete(t *testing.T) {
 	}
 
 	// Step 6: Remove first worktree
-	removeOut, stderr, code := c.Run("--config", "config.json", "remove", "feature-a", "--with-branch", "--force")
+	_, stderr, code = c.Run("--config", "config.json", "remove", "feature-a", "--with-branch", "--force")
 	if code != 0 {
 		t.Fatalf("remove feature-a failed: %s", stderr)
 	}
 
-	AssertContains(t, removeOut, "Removed worktree:")
-	AssertContains(t, removeOut, "Deleted branch: feature-a")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: feature-a")
 
 	// Step 7: List should show only second worktree
 	listOut, stderr, code = c.Run("--config", "config.json", "ls")
@@ -334,14 +334,14 @@ func Test_Workflow_Multiple_Worktrees_With_Different_Base_Branches(t *testing.T)
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create develop and release branches
-	cmd := testGitCmd("-C", c.Dir, "branch", testBranchDevelop)
+	cmd := testGitCmdInDir(c.Dir, "branch", testBranchDevelop)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git branch develop failed: %v\n%s", err, out)
 	}
 
-	cmd = testGitCmd("-C", c.Dir, "branch", "release")
+	cmd = testGitCmdInDir(c.Dir, "branch", "release")
 
 	out, err = cmd.CombinedOutput()
 	if err != nil {

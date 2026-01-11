@@ -350,16 +350,20 @@ func Test_Config_Missing_Project_Config_Uses_Defaults(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	// No .wt/config.json - should use defaults
-	// Use auto-generated name to avoid conflicts with other tests
+	// Set up XDG config with a temp-based path to avoid writing to real ~/code/worktrees
+	xdgConfig := filepath.Join(c.Dir, "xdg-config")
+	c.WriteFile(filepath.Join("xdg-config", "wt", "config.json"), `{"base": "test-worktrees"}`)
+	c.Env["XDG_CONFIG_HOME"] = xdgConfig
+
+	// No .wt/config.json in project - should use XDG config
 	stdout, stderr, code := c.Run("create")
 
 	if code != 0 {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	// Default base is ~/code/worktrees
-	AssertContains(t, stdout, "code/worktrees")
+	// Should use the XDG config's base path (relative to repo)
+	AssertContains(t, stdout, "test-worktrees")
 }
 
 func Test_Config_XDG_CONFIG_HOME_Respected(t *testing.T) {
@@ -443,7 +447,7 @@ func Test_resolveWorktreePath_Absolute_Base_Includes_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/some/other/path",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/repos/my-app", "swift-fox")
+	got := resolveWorktreePath(cfg, "/home/user/repos/my-app", "swift-fox", nil)
 	want := filepath.Join(home, "code", "worktrees", "my-app", "swift-fox")
 
 	if got != want {
@@ -459,7 +463,7 @@ func Test_resolveWorktreePath_Absolute_Base_With_Slash(t *testing.T) {
 		EffectiveCwd: "/some/other/path",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/repos/project", "brave-owl")
+	got := resolveWorktreePath(cfg, "/home/user/repos/project", "brave-owl", nil)
 	want := "/var/worktrees/project/brave-owl"
 
 	if got != want {
@@ -475,7 +479,7 @@ func Test_resolveWorktreePath_Relative_Base_Uses_EffectiveCwd(t *testing.T) {
 		EffectiveCwd: "/home/user/code/my-repo",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/code/my-repo", "calm-deer")
+	got := resolveWorktreePath(cfg, "/home/user/code/my-repo", "calm-deer", nil)
 	want := "/home/user/code/my-repo/../worktrees/calm-deer"
 
 	// Clean for comparison
@@ -495,7 +499,7 @@ func Test_resolveWorktreePath_Relative_Base_No_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/code/project",
 	}
 
-	got := resolveWorktreePath(cfg, "/code/project", "swift-fox")
+	got := resolveWorktreePath(cfg, "/code/project", "swift-fox", nil)
 	want := "/code/project/worktrees/swift-fox"
 
 	if got != want {
@@ -516,7 +520,7 @@ func Test_resolveWorktreeBaseDir_Absolute_Includes_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/other/path",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/home/user/repos/my-project")
+	got := resolveWorktreeBaseDir(cfg, "/home/user/repos/my-project", nil)
 	want := filepath.Join(home, "code", "worktrees", "my-project")
 
 	if got != want {
@@ -532,7 +536,7 @@ func Test_resolveWorktreeBaseDir_Relative_Uses_EffectiveCwd(t *testing.T) {
 		EffectiveCwd: "/code/my-repo",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/code/my-repo")
+	got := resolveWorktreeBaseDir(cfg, "/code/my-repo", nil)
 	want := "/code/my-repo/../worktrees"
 
 	got = filepath.Clean(got)
@@ -551,7 +555,7 @@ func Test_resolveWorktreeBaseDir_Relative_No_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/code/project",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/code/project")
+	got := resolveWorktreeBaseDir(cfg, "/code/project", nil)
 	want := "/code/project/worktrees"
 
 	if got != want {
@@ -630,13 +634,12 @@ func Test_Config_Creates_Worktree_With_Tilde_Expansion(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	// Get home directory for verification
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skipf("cannot get home dir: %v", err)
-	}
+	// Use a fake home directory in temp to test tilde expansion
+	// without writing to the real home directory
+	fakeHome := filepath.Join(c.Dir, "fake-home")
+	c.Env["HOME"] = fakeHome
 
-	// Use ~ in base path - should expand to home directory
+	// Use ~ in base path - should expand to fake home directory
 	c.WriteFile(".wt/config.json", `{"base": "~/test-worktrees-tilde"}`)
 
 	stdout, stderr, code := c.Run("create", "--name", "tilde-test")
@@ -645,9 +648,9 @@ func Test_Config_Creates_Worktree_With_Tilde_Expansion(t *testing.T) {
 		t.Fatalf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	// Path should contain expanded home directory
+	// Path should contain expanded fake home directory
 	repoName := filepath.Base(c.Dir)
-	expectedPath := filepath.Join(home, "test-worktrees-tilde", repoName, "tilde-test")
+	expectedPath := filepath.Join(fakeHome, "test-worktrees-tilde", repoName, "tilde-test")
 
 	AssertContains(t, stdout, expectedPath)
 
@@ -657,9 +660,6 @@ func Test_Config_Creates_Worktree_With_Tilde_Expansion(t *testing.T) {
 	if errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("worktree directory was not created at expected location: %s", expectedPath)
 	}
-
-	// Cleanup - remove the test directory from home
-	_ = os.RemoveAll(filepath.Join(home, "test-worktrees-tilde"))
 }
 
 func Test_Config_Returns_Error_When_Explicit_Config_File_Has_Invalid_JSON(t *testing.T) {

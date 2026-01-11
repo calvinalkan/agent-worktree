@@ -54,8 +54,8 @@ After successful merge, the worktree and branch are removed unless --keep is use
 
 If multiple merges to the same target happen concurrently, the command
 automatically retries with exponential backoff.`,
-		Exec: func(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, _ []string) error {
-			return execMerge(ctx, stdout, stderr, cfg, fsys, git, env, flags)
+		Exec: func(ctx context.Context, _ io.Reader, _, stderr io.Writer, _ []string) error {
+			return execMerge(ctx, stderr, cfg, fsys, git, env, flags)
 		},
 	}
 }
@@ -69,7 +69,7 @@ const (
 
 func execMerge(
 	ctx context.Context,
-	stdout, stderr io.Writer,
+	stderr io.Writer,
 	cfg Config,
 	fsys fs.FS,
 	git *Git,
@@ -179,7 +179,7 @@ func execMerge(
 
 	// Handle dry-run
 	if dryRun {
-		return printDryRun(stdout, featureBranch, targetBranch, targetWtPath, mainRepoRoot, cfg.EffectiveCwd, info.Name, commitCount, keep)
+		return printDryRun(stderr, featureBranch, targetBranch, targetWtPath, mainRepoRoot, cfg.EffectiveCwd, info.Name, commitCount, keep)
 	}
 
 	// PHASE 2: EXECUTE (with retry loop)
@@ -193,18 +193,18 @@ func execMerge(
 		return err
 	}
 
-	fprintln(stdout, "Merged", featureBranch, "into", targetBranch)
+	fprintln(stderr, "Merged", featureBranch, "into", targetBranch)
 
 	// 6. Cleanup (unless --keep)
 	if keep {
-		fprintln(stdout, "Worktree kept:", cfg.EffectiveCwd)
+		fprintln(stderr, "Worktree kept:", cfg.EffectiveCwd)
 
 		return nil
 	}
 
-	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stdout, stderr)
+	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stderr, stderr)
 
-	cleanupErr := CleanupWorktree(ctx, stdout, git, hookRunner, &info, cfg.EffectiveCwd, mainRepoRoot, true, true)
+	cleanupErr := CleanupWorktree(ctx, stderr, git, hookRunner, &info, cfg.EffectiveCwd, mainRepoRoot, true, true)
 	if cleanupErr != nil {
 		// Merge succeeded but cleanup failed - warn but don't fail
 		fprintln(stderr, "warning: cleanup failed:", cleanupErr)
@@ -385,23 +385,23 @@ func formatConflictError(target string, files []string) error {
 }
 
 func printDryRun(
-	stdout io.Writer,
+	out io.Writer,
 	feature, target, targetWtPath, mainRepoRoot, wtPath, name string,
 	commitCount int,
 	keep bool,
 ) error {
-	fprintln(stdout, "Dry run: wt merge", feature, "→", target)
-	fprintln(stdout)
-	fprintln(stdout, "Checks:")
-	fprintln(stdout, "  ✓ Current worktree is clean")
-	fprintf(stdout, "  ✓ Target branch '%s' exists\n", target)
+	fprintln(out, "Dry run: wt merge", feature, "→", target)
+	fprintln(out)
+	fprintln(out, "Checks:")
+	fprintln(out, "  ✓ Current worktree is clean")
+	fprintf(out, "  ✓ Target branch '%s' exists\n", target)
 
 	if targetWtPath != "" {
-		fprintf(stdout, "  ✓ Target worktree %s is clean\n", targetWtPath)
+		fprintf(out, "  ✓ Target worktree %s is clean\n", targetWtPath)
 	}
 
-	fprintln(stdout)
-	fprintln(stdout, "Would execute:")
+	fprintln(out)
+	fprintln(out, "Would execute:")
 
 	step := 1
 
@@ -410,7 +410,7 @@ func printDryRun(
 		commitDesc = "commit"
 	}
 
-	fprintf(stdout, "  %d. Rebase '%s' onto '%s' (%d %s to replay)\n", step, feature, target, commitCount, commitDesc)
+	fprintf(out, "  %d. Rebase '%s' onto '%s' (%d %s to replay)\n", step, feature, target, commitCount, commitDesc)
 	step++
 
 	mergeLocation := mainRepoRoot
@@ -418,21 +418,21 @@ func printDryRun(
 		mergeLocation = targetWtPath
 	}
 
-	fprintf(stdout, "  %d. Fast-forward '%s' to '%s' (in %s)\n", step, target, feature, mergeLocation)
+	fprintf(out, "  %d. Fast-forward '%s' to '%s' (in %s)\n", step, target, feature, mergeLocation)
 	step++
 
 	if !keep {
-		fprintf(stdout, "  %d. Run pre-delete hooks\n", step)
+		fprintf(out, "  %d. Run pre-delete hooks\n", step)
 		step++
 
-		fprintf(stdout, "  %d. Remove worktree: %s\n", step, wtPath)
+		fprintf(out, "  %d. Remove worktree: %s\n", step, wtPath)
 		step++
 
-		fprintf(stdout, "  %d. Delete branch: %s\n", step, name)
+		fprintf(out, "  %d. Delete branch: %s\n", step, name)
 	}
 
-	fprintln(stdout)
-	fprintln(stdout, "No changes made.")
+	fprintln(out)
+	fprintln(out, "No changes made.")
 
 	return nil
 }

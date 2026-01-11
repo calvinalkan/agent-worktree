@@ -56,7 +56,7 @@ and can abort the operation by exiting non-zero.`,
 func execRemove(
 	ctx context.Context,
 	stdin io.Reader,
-	stdout, stderr io.Writer,
+	_, stderr io.Writer,
 	cfg Config,
 	fsys fs.FS,
 	git *Git,
@@ -79,7 +79,7 @@ func execRemove(
 	}
 
 	// 2. Find worktree by name
-	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot)
+	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
 	wtPath := filepath.Join(baseDir, name)
 
 	info, err := readWorktreeInfo(fsys, wtPath)
@@ -108,18 +108,18 @@ func execRemove(
 
 	if !withBranch && stdin != nil && IsTerminal() {
 		// Interactive prompt - explain that branch is safe and ask about deletion
-		fprintln(stdout)
-		fprintf(stdout, "Branch '%s' still contains all your commits.\n", name)
-		fprintf(stdout, "Also delete the branch? (y/N) ")
+		fprintln(stderr)
+		fprintf(stderr, "Branch '%s' still contains all your commits.\n", name)
+		fprintf(stderr, "Also delete the branch? (y/N) ")
 
 		deleteBranch = readYesNo(stdin)
 	}
 	// Non-interactive without --with-branch: keep branch (deleteBranch stays false)
 
 	// 5. Perform cleanup (hook, remove, branch delete, prune)
-	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stdout, stderr)
+	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stderr, stderr)
 
-	return CleanupWorktree(ctx, stdout, git, hookRunner, &info, wtPath, mainRepoRoot, deleteBranch, force)
+	return CleanupWorktree(ctx, stderr, git, hookRunner, &info, wtPath, mainRepoRoot, deleteBranch, force)
 }
 
 // readYesNo reads a yes/no response from stdin.
@@ -136,7 +136,7 @@ func readYesNo(stdin io.Reader) bool {
 }
 
 // CleanupWorktree performs the core cleanup logic for removing a worktree.
-// This function is shared between 'wt remove' and 'wt merge' commands.
+// This function is shared between 'wt remove', 'wt merge', and 'wt push' commands.
 //
 // It handles:
 // 1. Running pre-delete hook (runs in wtPath directory)
@@ -146,7 +146,6 @@ func readYesNo(stdin io.Reader) bool {
 //
 // Parameters:
 //   - ctx: Context for cancellation and timeouts
-//   - stdout: Writer for status messages ("Removed worktree:", "Deleted branch:")
 //   - git: Git operations interface
 //   - hookRunner: Hook executor for pre-delete hook
 //   - info: Worktree metadata (used for hook env vars and branch name)
@@ -159,7 +158,7 @@ func readYesNo(stdin io.Reader) bool {
 // (e.g., branch deletion and prune) are reported together.
 func CleanupWorktree(
 	ctx context.Context,
-	stdout io.Writer,
+	stderr io.Writer,
 	git *Git,
 	hookRunner *HookRunner,
 	info *WorktreeInfo,
@@ -178,7 +177,7 @@ func CleanupWorktree(
 		return fmt.Errorf("%w: %w", errRemovingWorktreeFailed, err)
 	}
 
-	fprintln(stdout, "Removed worktree:", wtPath)
+	fprintln(stderr, "Removed worktree:", wtPath)
 
 	// 3. Delete branch if requested
 	var branchErr error
@@ -197,7 +196,7 @@ func CleanupWorktree(
 
 	// Output branch deletion status
 	if branchDeleted {
-		fprintln(stdout, "Deleted branch:", info.Name)
+		fprintln(stderr, "Deleted branch:", info.Name)
 	}
 
 	// Return combined errors if any

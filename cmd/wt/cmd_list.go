@@ -15,7 +15,7 @@ import (
 )
 
 // LsCmd returns the ls command.
-func LsCmd(cfg Config, fsys fs.FS, git *Git) *Command {
+func LsCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("ls", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
@@ -31,12 +31,12 @@ Output columns: NAME, PATH, CREATED (relative age).
 
 Use --json for machine-readable output suitable for scripting.`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, _ []string) error {
-			return execList(ctx, stdin, stdout, stderr, cfg, fsys, git, flags)
+			return execList(ctx, stdin, stdout, stderr, cfg, fsys, git, env, flags)
 		},
 	}
 }
 
-func execList(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, cfg Config, fsys fs.FS, git *Git, flags *flag.FlagSet) error {
+func execList(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, cfg Config, fsys fs.FS, git *Git, env map[string]string, flags *flag.FlagSet) error {
 	jsonOutput, _ := flags.GetBool("json")
 
 	// Get main repo root (works from inside worktrees too)
@@ -46,7 +46,7 @@ func execList(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, cfg Co
 	}
 
 	// Find worktrees
-	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot)
+	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
 
 	worktrees, err := findWorktreesWithPaths(fsys, baseDir)
 	if err != nil {

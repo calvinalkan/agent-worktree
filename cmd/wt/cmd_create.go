@@ -156,7 +156,7 @@ func execCreate(
 	}
 
 	// 4. Create base directory if needed (must exist before locking)
-	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot)
+	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
 
 	err = fsys.MkdirAll(baseDir, 0o750)
 	if err != nil {
@@ -214,7 +214,7 @@ func execCreate(
 	}
 
 	// 9. Resolve worktree path
-	wtPath := resolveWorktreePath(cfg, mainRepoRoot, name)
+	wtPath := resolveWorktreePath(cfg, mainRepoRoot, name, env)
 
 	// 10. git worktree add -b <name> <path> <base-branch>
 	err = git.WorktreeAdd(ctx, mainRepoRoot, wtPath, name, baseBranch)
@@ -291,7 +291,7 @@ func execCreate(
 		return outputCreateJSON(stdout, name, agentID, nextID, wtPath, baseBranch)
 	}
 
-	fprintln(stdout, "Created worktree:")
+	fprintln(stderr, "Created worktree:")
 	fprintf(stdout, "  name:        %s\n", name)
 	fprintf(stdout, "  agent_id:    %s\n", agentID)
 	fprintf(stdout, "  id:          %d\n", nextID)

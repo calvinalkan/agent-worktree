@@ -21,7 +21,7 @@ var (
 )
 
 // InfoCmd returns the info command.
-func InfoCmd(cfg Config, fsys fs.FS, git *Git) *Command {
+func InfoCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
@@ -48,7 +48,7 @@ Examples:
   wt info --field id          # Get worktree ID for port allocation
   wt info foo --field path    # Get path for a specific worktree`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []string) error {
-			return execInfo(ctx, stdin, stdout, stderr, cfg, fsys, git, flags, args)
+			return execInfo(ctx, stdin, stdout, stderr, cfg, fsys, git, env, flags, args)
 		},
 	}
 }
@@ -60,6 +60,7 @@ func execInfo(
 	cfg Config,
 	fsys fs.FS,
 	git *Git,
+	env map[string]string,
 	flags *flag.FlagSet,
 	args []string,
 ) error {
@@ -80,7 +81,7 @@ func execInfo(
 		// Lookup by identifier
 		identifier := args[0]
 
-		baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot)
+		baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
 
 		worktrees, findErr := findWorktreesWithPaths(fsys, baseDir)
 		if findErr != nil {

@@ -25,14 +25,14 @@ func initRepoWithConfig(t *testing.T, c *CLI) {
 func gitCommitFile(t *testing.T, dir, filename string) {
 	t.Helper()
 
-	cmd := testGitCmd("-C", dir, "add", filename)
+	cmd := testGitCmdInDir(dir, "add", filename)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git add failed: %v\n%s", err, out)
 	}
 
-	cmd = testGitCmd("-C", dir, "commit", "-m", "Add "+filename)
+	cmd = testGitCmdInDir(dir, "commit", "-m", "Add "+filename)
 
 	out, err = cmd.CombinedOutput()
 	if err != nil {
@@ -164,15 +164,15 @@ func Test_Merge_Simple_Merge_Success(t *testing.T) {
 	// Merge
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: feature-branch")
+	AssertContains(t, stderr, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: feature-branch")
 
 	// Verify worktree is removed
 	if c.FileExists("worktrees/feature-branch") {
@@ -208,13 +208,13 @@ func Test_Merge_With_Rebase(t *testing.T) {
 	// Merge
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Merged feature-branch into master")
 
 	// Verify both commits are on master
 	if !gitBranchContainsFile(t, c.Dir, "master", "feature.txt") {
@@ -233,7 +233,7 @@ func Test_Merge_Into_Different_Branch(t *testing.T) {
 	initRepoWithConfig(t, c)
 
 	// Create a develop branch
-	cmd := testGitCmd("-C", c.Dir, "branch", "develop")
+	cmd := testGitCmdInDir(c.Dir, "branch", "develop")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -254,13 +254,13 @@ func Test_Merge_Into_Different_Branch(t *testing.T) {
 	// Merge into develop instead of base_branch (master)
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge", "--into", "develop")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--into", "develop")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into develop")
+	AssertContains(t, stderr, "Merged feature-branch into develop")
 
 	// Verify commit is on develop
 	if !gitBranchContainsFile(t, c.Dir, "develop", "feature.txt") {
@@ -293,15 +293,15 @@ func Test_Merge_Keep_Flag_Preserves_Worktree(t *testing.T) {
 	// Merge with --keep
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge", "--keep")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--keep")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
-	AssertContains(t, stdout, "Worktree kept:")
-	AssertNotContains(t, stdout, "Removed worktree")
+	AssertContains(t, stderr, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Worktree kept:")
+	AssertNotContains(t, stderr, "Removed worktree")
 
 	// Verify worktree still exists
 	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
@@ -329,20 +329,20 @@ func Test_Merge_DryRun_Shows_Plan_Without_Executing(t *testing.T) {
 	// Dry run merge
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Dry run")
-	AssertContains(t, stdout, "feature-branch")
-	AssertContains(t, stdout, "master")
-	AssertContains(t, stdout, "Rebase")
-	AssertContains(t, stdout, "Fast-forward")
-	AssertContains(t, stdout, "Remove worktree")
-	AssertContains(t, stdout, "Delete branch")
-	AssertContains(t, stdout, "No changes made")
+	AssertContains(t, stderr, "Dry run")
+	AssertContains(t, stderr, "feature-branch")
+	AssertContains(t, stderr, "master")
+	AssertContains(t, stderr, "Rebase")
+	AssertContains(t, stderr, "Fast-forward")
+	AssertContains(t, stderr, "Remove worktree")
+	AssertContains(t, stderr, "Delete branch")
+	AssertContains(t, stderr, "No changes made")
 
 	// Verify nothing actually changed
 	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
@@ -522,13 +522,13 @@ func Test_Merge_NoCommits_AlreadyUpToDate(t *testing.T) {
 	// Merge
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Merged feature-branch into master")
 }
 
 func Test_Merge_Concurrent_Multiple_Worktrees(t *testing.T) {
@@ -638,14 +638,14 @@ func gitCommitInDir(t *testing.T, dir, filename, content, message string) {
 		t.Fatalf("failed to write file: %v", err)
 	}
 
-	cmd := testGitCmd("-C", dir, "add", filename)
+	cmd := testGitCmdInDir(dir, "add", filename)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git add failed: %v\n%s", err, out)
 	}
 
-	cmd = testGitCmd("-C", dir, "commit", "-m", message)
+	cmd = testGitCmdInDir(dir, "commit", "-m", message)
 
 	out, err = cmd.CombinedOutput()
 	if err != nil {
@@ -657,7 +657,7 @@ func gitCommitInDir(t *testing.T, dir, filename, content, message string) {
 func gitBranchContainsFile(t *testing.T, repoDir, branch, filename string) bool {
 	t.Helper()
 
-	cmd := testGitCmd("-C", repoDir, "cat-file", "-e", branch+":"+filename)
+	cmd := testGitCmdInDir(repoDir, "cat-file", "-e", branch+":"+filename)
 
 	err := cmd.Run()
 
@@ -684,17 +684,17 @@ func Test_Merge_DryRun_With_Keep_Shows_No_Cleanup_Steps(t *testing.T) {
 	// Dry run merge with --keep
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run", "--keep")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run", "--keep")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Dry run")
-	AssertContains(t, stdout, "Rebase")
-	AssertContains(t, stdout, "Fast-forward")
-	AssertNotContains(t, stdout, "Remove worktree")
-	AssertNotContains(t, stdout, "Delete branch")
+	AssertContains(t, stderr, "Dry run")
+	AssertContains(t, stderr, "Rebase")
+	AssertContains(t, stderr, "Fast-forward")
+	AssertNotContains(t, stderr, "Remove worktree")
+	AssertNotContains(t, stderr, "Delete branch")
 }
 
 func Test_Merge_From_Nested_Worktree_To_Another_Worktree(t *testing.T) {
@@ -717,7 +717,7 @@ func Test_Merge_From_Nested_Worktree_To_Another_Worktree(t *testing.T) {
 	// Create second worktree from feature-a branch
 	c2 := NewCLITesterAt(t, wtPathA)
 
-	stdout, stderr, code = c2.Run("--config", "../config.json", "create", "--name", "feature-b", "--from-branch", "feature-a")
+	stdout, stderr, code = c2.Run("--config", "../../config.json", "create", "--name", "feature-b", "--from-branch", "feature-a")
 	if code != 0 {
 		t.Fatalf("create feature-b failed: %s", stderr)
 	}
@@ -730,13 +730,13 @@ func Test_Merge_From_Nested_Worktree_To_Another_Worktree(t *testing.T) {
 	// Merge feature-b into feature-a
 	c3 := NewCLITesterAt(t, wtPathB)
 
-	stdout, stderr, code = c3.Run("--config", "../../config.json", "merge")
+	_, stderr, code = c3.Run("--config", "../../config.json", "merge")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-b into feature-a")
+	AssertContains(t, stderr, "Merged feature-b into feature-a")
 
 	// Verify b.txt is now on feature-a
 	if !gitBranchContainsFile(t, c.Dir, "feature-a", "b.txt") {
@@ -785,14 +785,14 @@ func Test_Merge_DryRun_Shows_Correct_Commit_Count(t *testing.T) {
 	// Dry run
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, _, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d", code)
 	}
 
 	// Should show 3 commits
-	AssertContains(t, stdout, "3 commits")
+	AssertContains(t, stderr, "3 commits")
 }
 
 func Test_Merge_DryRun_Shows_Single_Commit_Grammar(t *testing.T) {
@@ -815,15 +815,15 @@ func Test_Merge_DryRun_Shows_Single_Commit_Grammar(t *testing.T) {
 	// Dry run
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, _, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d", code)
 	}
 
 	// Should show "1 commit" (singular)
-	AssertContains(t, stdout, "1 commit")
-	AssertNotContains(t, stdout, "1 commits")
+	AssertContains(t, stderr, "1 commit")
+	AssertNotContains(t, stderr, "1 commits")
 }
 
 func Test_Merge_DryRun_Checks_Pass(t *testing.T) {
@@ -846,15 +846,15 @@ func Test_Merge_DryRun_Checks_Pass(t *testing.T) {
 	// Dry run
 	c2 := NewCLITesterAt(t, wtPath)
 
-	stdout, _, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
+	_, stderr, code = c2.Run("--config", "../config.json", "merge", "--dry-run")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d", code)
 	}
 
 	// Should show checks passed
-	AssertContains(t, stdout, "✓ Current worktree is clean")
-	AssertContains(t, stdout, "✓ Target branch 'master' exists")
+	AssertContains(t, stderr, "✓ Current worktree is clean")
+	AssertContains(t, stderr, "✓ Target branch 'master' exists")
 }
 
 func Test_Merge_Includes_Merge_In_Global_Commands(t *testing.T) {
@@ -1038,8 +1038,8 @@ func Test_Merge_From_Inside_Worktree_With_Keep_Succeeds(t *testing.T) {
 		t.Errorf("expected exit code 0, got %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
-	AssertContains(t, stdout, "Worktree kept:")
+	AssertContains(t, stderr, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Worktree kept:")
 
 	// Verify worktree still exists (--keep preserved it)
 	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
@@ -1075,15 +1075,15 @@ func Test_Merge_From_Outside_Worktree_Without_Keep_Succeeds(t *testing.T) {
 	// Run merge FROM OUTSIDE the worktree using -C flag
 	// c.Dir is the main repo directory (outside the worktree)
 	// This uses --cwd which simulates running with -C from outside
-	stdout, stderr, code = c.RunInDir(wtPath, "--config", filepath.Join(c.Dir, "config.json"), "merge")
+	_, stderr, code = c.RunInDir(wtPath, "--config", filepath.Join(c.Dir, "config.json"), "merge")
 
 	if code != 0 {
 		t.Errorf("expected exit code 0, got %d\nstderr: %s", code, stderr)
 	}
 
-	AssertContains(t, stdout, "Merged feature-branch into master")
-	AssertContains(t, stdout, "Removed worktree:")
-	AssertContains(t, stdout, "Deleted branch: feature-branch")
+	AssertContains(t, stderr, "Merged feature-branch into master")
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: feature-branch")
 
 	// Verify worktree is removed (cleanup succeeded)
 	if c.FileExists("worktrees/feature-branch") {
