@@ -621,10 +621,15 @@ func attachClonedDirAsGitWorktree(
 	mainRepoRoot, clonePath, branchName, baseBranch string,
 	useExistingBranch bool,
 ) error {
-	tmpWt := clonePath + ".wt-attach"
-	_ = os.RemoveAll(tmpWt)
+	tmpParent, err := os.MkdirTemp(filepath.Dir(clonePath), ".wt-attach-*")
+	if err != nil {
+		return fmt.Errorf("creating temporary attach directory: %w", err)
+	}
 
-	var err error
+	defer func() { _ = os.RemoveAll(tmpParent) }()
+
+	tmpWt := filepath.Join(tmpParent, "wt")
+
 	if useExistingBranch {
 		err = git.WorktreeAddExistingNoCheckout(ctx, mainRepoRoot, tmpWt, branchName)
 	} else {

@@ -18,6 +18,7 @@ var (
 	errWorktreeNameRequired       = errors.New("worktree name is required (usage: wt remove <name> or wt remove --path <dir>)")
 	errRemoveNameAndPathExclusive = errors.New("cannot specify both a worktree name and --path")
 	errCannotRemoveMainRepo       = errors.New("cannot remove the main repository directory")
+	errWorktreePathSymlink        = errors.New("refusing to remove symlink path")
 	errWorktreeNotFound           = errors.New("worktree not found")
 	errWorktreeHasChanges         = errors.New("worktree has uncommitted changes (use --force to override)")
 	errCheckingWorktreeStatus     = errors.New("checking worktree status")
@@ -131,11 +132,19 @@ func execRemoveByPath(
 		return err
 	}
 
-	if sameCanonicalPath(resolvedPath, repo.mainRepoRoot) {
+	canonTarget := canonicalPath(resolvedPath)
+	canonRepo := canonicalPath(repo.mainRepoRoot)
+	canonGit := canonicalPath(repo.gitCommonDir)
+
+	if isInsidePath(canonRepo, canonTarget) {
 		return fmt.Errorf("%w: %s", errCannotRemoveMainRepo, resolvedPath)
 	}
 
-	_, statErr := os.Lstat(resolvedPath)
+	if isInsidePath(canonTarget, canonGit) {
+		return fmt.Errorf("%w: %s", errPathInsideGitDir, resolvedPath)
+	}
+
+	stat, statErr := os.Lstat(resolvedPath)
 	if statErr != nil {
 		if !errors.Is(statErr, os.ErrNotExist) {
 			return fmt.Errorf("checking worktree path %s: %w", resolvedPath, statErr)
@@ -144,9 +153,22 @@ func execRemoveByPath(
 		return removeMissingWorktreeByPath(ctx, stderr, git, repo.mainRepoRoot, resolvedPath, force, withBranch)
 	}
 
+	if stat.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", errWorktreePathSymlink, resolvedPath)
+	}
+
 	err = checkNotInsideWorktree(resolvedPath, repo.mainRepoRoot, "remove", "removed", filepath.Base(resolvedPath), false)
 	if err != nil {
 		return err
+	}
+
+	_, registered, entryErr := findGitWorktreeEntry(ctx, git, repo.mainRepoRoot, resolvedPath)
+	if entryErr != nil {
+		return entryErr
+	}
+
+	if !registered {
+		return ErrNotWtWorktree
 	}
 
 	info, infoErr := readWorktreeInfo(resolvedPath)

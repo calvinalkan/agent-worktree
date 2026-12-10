@@ -2641,4 +2641,11 @@ func Test_Create_Returns_Error_When_Branch_Name_Invalid(t *testing.T) {
 
 		AssertContains(t, stderr, "invalid branch name")
 	}
+
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--from-branch=-evil")
+	if code != 1 {
+		t.Errorf("expected exit code 1 for leading-dash --from-branch, got %d", code)
+	}
+
+	AssertContains(t, stderr, "invalid branch name")
 }

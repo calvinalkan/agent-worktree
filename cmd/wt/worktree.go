@@ -598,7 +598,7 @@ func (e *insideWorktreeDeleteError) Unwrap() error {
 // checkNotInsideWorktree prevents deleting a worktree while the OS process cwd is inside it.
 func checkNotInsideWorktree(wtPath, mainRepoRoot, cmdName, action, wtName string, supportsKeep bool) error {
 	processCwd, cwdErr := os.Getwd()
-	if cwdErr == nil && isInsidePath(processCwd, wtPath) {
+	if cwdErr == nil && isInsidePath(canonicalPath(processCwd), canonicalPath(wtPath)) {
 		return &insideWorktreeDeleteError{
 			cmdName:      cmdName,
 			action:       action,

@@ -17,6 +17,7 @@ const gitDirName = ".git"
 var (
 	errInvalidCopyPath  = errors.New("invalid copy path (must be relative and stay within repository)")
 	errReservedCopyPath = errors.New("cannot copy reserved git or worktree metadata path")
+	errSymlinkParent    = errors.New("cannot traverse symlinked parent directory while copying")
 	errUnsupportedEntry = errors.New("unsupported special file type")
 )
 
@@ -39,6 +40,40 @@ func validateCopyRelPath(relPath string) (string, error) {
 	}
 
 	return cleaned, nil
+}
+
+// checkNoSymlinkParents ensures none of the intermediate parent directories of relPath under root
+// are symlinks, preventing configured copy paths from traversing outside the repository or worktree.
+func checkNoSymlinkParents(root, relPath string) error {
+	dir := filepath.Dir(relPath)
+	if dir == "." || dir == "" {
+		return nil
+	}
+
+	cur := root
+
+	for part := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+
+		cur = filepath.Join(cur, part)
+
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+
+			return fmt.Errorf("checking parent directory %s: %w", part, err)
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", errSymlinkParent, relPath)
+		}
+	}
+
+	return nil
 }
 
 // copyConfiguredPaths copies configured untracked/ignored paths from mainRepoRoot into wtPath,
@@ -119,6 +154,16 @@ func copyPathReflink(
 	}
 
 	cleaned, err := validateCopyRelPath(relPath)
+	if err != nil {
+		return err
+	}
+
+	err = checkNoSymlinkParents(srcRoot, cleaned)
+	if err != nil {
+		return err
+	}
+
+	err = checkNoSymlinkParents(dstRoot, cleaned)
 	if err != nil {
 		return err
 	}

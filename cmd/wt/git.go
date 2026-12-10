@@ -138,7 +138,7 @@ func (g *Git) HasUncommittedTrackedChanges(ctx context.Context, path string) (bo
 
 // WorktreeAdd creates a new worktree with a new branch.
 func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "-b", branch, wtPath, baseBranch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "-b", branch, "--", wtPath, baseBranch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -150,7 +150,7 @@ func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBra
 
 // WorktreeAddExisting creates a linked worktree checking out an existing branch.
 func (g *Git) WorktreeAddExisting(ctx context.Context, repoRoot, wtPath, branch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", wtPath, branch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--", wtPath, branch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -162,7 +162,7 @@ func (g *Git) WorktreeAddExisting(ctx context.Context, repoRoot, wtPath, branch 
 
 // WorktreeAddNoCheckout creates a linked worktree and branch without populating tracked files.
 func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "-b", branch, wtPath, baseBranch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "-b", branch, "--", wtPath, baseBranch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -174,7 +174,7 @@ func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branc
 
 // WorktreeAddExistingNoCheckout creates a linked worktree for an existing branch without populating tracked files.
 func (g *Git) WorktreeAddExistingNoCheckout(ctx context.Context, repoRoot, wtPath, branch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", wtPath, branch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "--", wtPath, branch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -208,7 +208,7 @@ func (g *Git) ValidateBranchName(ctx context.Context, dir, branch string) error 
 
 // WorktreeRepair updates git worktree back-references after moving a worktree .git pointer file.
 func (g *Git) WorktreeRepair(ctx context.Context, repoRoot, wtPath string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "repair", wtPath)
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "repair", "--", wtPath)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -244,7 +244,7 @@ func (g *Git) HeadCommit(ctx context.Context, dir string) (string, error) {
 
 // ResetHard resets the index and tracked working tree in dir to rev.
 func (g *Git) ResetHard(ctx context.Context, dir, rev string) error {
-	cmd := g.newCmdInDir(ctx, dir, "reset", "--hard", rev)
+	cmd := g.newCmdInDir(ctx, dir, "reset", "--hard", rev, "--")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -281,10 +281,12 @@ func (g *Git) CleanUntracked(ctx context.Context, dir string, includeIgnored boo
 
 // WorktreeRemove removes a worktree.
 func (g *Git) WorktreeRemove(ctx context.Context, repoRoot, wtPath string, force bool) error {
-	args := []string{"worktree", "remove", wtPath}
+	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")
 	}
+
+	args = append(args, "--", wtPath)
 
 	cmd := g.newCmdInDir(ctx, repoRoot, args...)
 
@@ -315,7 +317,7 @@ func (g *Git) BranchDelete(ctx context.Context, repoRoot, branch string, force b
 		flag = "-D"
 	}
 
-	cmd := g.newCmdInDir(ctx, repoRoot, "branch", flag, branch)
+	cmd := g.newCmdInDir(ctx, repoRoot, "branch", flag, "--", branch)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {

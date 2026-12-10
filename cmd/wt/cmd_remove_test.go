@@ -858,4 +858,71 @@ func Test_Remove_Refuses_Unrelated_Dir_And_Invalid_Args_When_Path_Flag_Unsafe(t 
 	}
 
 	AssertContains(t, stderr, "cannot specify both")
+
+	// Unrelated directory containing a forged .wt/worktree.json (including fake ZFS metadata)
+	// MUST be rejected because it is not registered as a git worktree of this repo.
+	forgedDir := t.TempDir()
+	forgedWtDir := filepath.Join(forgedDir, ".wt")
+
+	err = os.MkdirAll(forgedWtDir, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir forged .wt: %v", err)
+	}
+
+	forgedSentinel := filepath.Join(forgedDir, "keep.txt")
+
+	err = os.WriteFile(forgedSentinel, []byte("still-here"), 0o600)
+	if err != nil {
+		t.Fatalf("write forged sentinel: %v", err)
+	}
+
+	forgedJSON := `{"name":"evil","agent_id":"evil","id":99,"branch":"evil","base_branch":"master","backend":"zfs","zfs":{"dataset":"tank/important","snapshot":"tank/important@snap"}}`
+
+	err = os.WriteFile(filepath.Join(forgedWtDir, "worktree.json"), []byte(forgedJSON), 0o600)
+	if err != nil {
+		t.Fatalf("write forged worktree.json: %v", err)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", forgedDir, "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for unregistered dir with forged .wt/worktree.json, got %d", code)
+	}
+
+	AssertContains(t, stderr, "not a wt-managed worktree")
+
+	data, err = os.ReadFile(forgedSentinel)
+	if err != nil || string(data) != "still-here" {
+		t.Fatalf("forged directory sentinel was modified or deleted: %q (err=%v)", string(data), err)
+	}
+
+	// Ancestor directory of main repo must never be deleted.
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", filepath.Dir(c.Dir), "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for ancestor of main repo, got %d", code)
+	}
+
+	AssertContains(t, stderr, "cannot remove the main repository")
+
+	// Path inside .git must never be deleted.
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", filepath.Join(c.Dir, ".git", "objects"), "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for path inside .git, got %d", code)
+	}
+
+	AssertContains(t, stderr, ".git")
+
+	// Symlink at --path must be refused rather than followed.
+	linkPath := filepath.Join(t.TempDir(), "wt-link")
+
+	err = os.Symlink(unrelated, linkPath)
+	if err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", linkPath, "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for symlink --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, "symlink")
 }

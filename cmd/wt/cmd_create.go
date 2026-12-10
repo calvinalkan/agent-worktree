@@ -259,6 +259,12 @@ func execCreateWithHooks(
 	}
 
 	baseBranch := opts.fromBranch
+	if baseBranch != "" {
+		if strings.TrimSpace(baseBranch) != baseBranch || strings.HasPrefix(baseBranch, "-") {
+			return fmt.Errorf("%w: %q", ErrInvalidBranchName, baseBranch)
+		}
+	}
+
 	if baseBranch == "" {
 		currentBranch, branchErr := git.CurrentBranch(ctx, cfg.EffectiveCwd)
 
