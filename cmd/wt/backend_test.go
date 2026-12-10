@@ -462,6 +462,49 @@ func Test_Create_And_Merge_ZFS_Backend_Clones_Attaches_And_Destroys_Dataset_When
 	AssertContains(t, zfsLog, "destroy tank/code/repos/"+repoName+"@wt-zfs-session")
 }
 
+func Test_WriteWorktreeGitPointer_Copies_By_Value_When_Across_Mountpoints(t *testing.T) {
+	t.Parallel()
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcGit := filepath.Join(srcDir, ".git")
+	dstGit := filepath.Join(dstDir, ".git")
+	want := "gitdir: /home/calvin/code/repos/demo/.git/worktrees/s1\n"
+
+	err := os.WriteFile(srcGit, []byte(want), 0o600)
+	if err != nil {
+		t.Fatalf("write src .git: %v", err)
+	}
+
+	err = writeWorktreeGitPointer(srcGit, dstGit)
+	if err != nil {
+		t.Fatalf("writeWorktreeGitPointer failed: %v", err)
+	}
+
+	got, err := os.ReadFile(dstGit)
+	if err != nil {
+		t.Fatalf("read dst .git: %v", err)
+	}
+
+	if string(got) != want {
+		t.Errorf("dst .git = %q, want %q", string(got), want)
+	}
+
+	srcInfo, err := os.Stat(srcGit)
+	if err != nil {
+		t.Fatalf("expected src .git to remain intact (copy, not rename): %v", err)
+	}
+
+	dstInfo, err := os.Stat(dstGit)
+	if err != nil {
+		t.Fatalf("stat dst .git: %v", err)
+	}
+
+	if os.SameFile(srcInfo, dstInfo) {
+		t.Error("expected dst .git to be a distinct copied file, not renamed or hard-linked")
+	}
+}
+
 // writeFakeZFSScript creates a self-contained fake `zfs` executable in a temp dir
 // supporting list, allow, snapshot, clone (via cp -a), and destroy for E2E testing.
 func writeFakeZFSScript(

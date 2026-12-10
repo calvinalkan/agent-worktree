@@ -643,7 +643,10 @@ func attachClonedDirAsGitWorktree(
 		return fmt.Errorf("removing cloned .git directory: %w", err)
 	}
 
-	err = os.Rename(filepath.Join(tmpWt, ".git"), filepath.Join(clonePath, ".git"))
+	// Copy the 1-line gitdir pointer file instead of renaming so attaching works
+	// when clonePath is a separate filesystem mountpoint (e.g. a ZFS clone dataset),
+	// where os.Rename from tmpWt on the parent dataset fails with EXDEV.
+	err = writeWorktreeGitPointer(filepath.Join(tmpWt, ".git"), filepath.Join(clonePath, ".git"))
 	if err != nil {
 		cleanupTmp()
 
@@ -658,6 +661,22 @@ func attachClonedDirAsGitWorktree(
 		_ = git.BranchDelete(ctx, mainRepoRoot, branchName, true)
 
 		return err
+	}
+
+	return nil
+}
+
+// writeWorktreeGitPointer copies a linked worktree's .git pointer file by value
+// so it succeeds across filesystem/dataset boundaries where rename(2) returns EXDEV.
+func writeWorktreeGitPointer(srcGitFile, dstGitFile string) error {
+	data, err := os.ReadFile(srcGitFile)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", srcGitFile, err)
+	}
+
+	err = os.WriteFile(dstGitFile, data, 0o600)
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", dstGitFile, err)
 	}
 
 	return nil
