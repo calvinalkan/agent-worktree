@@ -4,6 +4,26 @@ run:
   timeout: 5m
 
 linters:
+  # ============================================================================
+  # Disabled linters (with reasons)
+  # ============================================================================
+  # - cyclop            # complexity: too noisy
+  # - funlen            # complexity: too noisy
+  # - gochecknoglobals  # registries, version info, etc.
+  # - gocognit          # complexity: too noisy
+  # - gocyclo           # complexity: same as cyclop
+  # - gomoddirectives   # not needed
+  # - lll               # line length: too noisy
+  # - maintidx          # complexity: too noisy
+  # - mnd               # magic numbers: too noisy
+  # - nestif            # complexity: too noisy
+  # - noctx             # too strict
+  # - tagliatelle       # not needed
+  # - varnamelen        # styling: LLMs like short vars
+
+  # ============================================================================
+  # Enabled linters
+  # ============================================================================
   enable:
     - asasalint
     - asciicheck
@@ -13,7 +33,6 @@ linters:
     - containedctx
     - contextcheck
     - copyloopvar
-    # - cyclop
     - decorder
     - dogsled
     - dupl
@@ -31,19 +50,14 @@ linters:
     - forbidigo
     - forcetypeassert
     - funcorder
-    # - funlen
     - gocheckcompilerdirectives
-    # - gochecknoglobals
     - gochecknoinits
     - gochecksumtype
-    # - gocognit
     - goconst
     - gocritic
-    # - gocyclo
     - godoclint
     - godot
     - godox
-    # - gomoddirectives
     - gomodguard
     - goprintffuncname
     - gosec
@@ -58,21 +72,16 @@ linters:
     - intrange
     - iotamixing
     - ireturn
-    # - lll
     - loggercheck
-    # - maintidx
     - makezero
     - mirror
     - misspell
-    # - mnd
     - musttag
     - nakedret
-    # - nestif
     - nilerr
     - nilnesserr
     - nilnil
     - nlreturn
-    # - noctx
     - noinlineerr
     - nolintlint
     - nonamedreturns
@@ -92,7 +101,6 @@ linters:
     - sqlclosecheck
     - staticcheck
     - tagalign
-    # - tagliatelle
     - testableexamples
     - testifylint
     - testpackage
@@ -104,7 +112,6 @@ linters:
     - unused
     - usestdlibvars
     - usetesting
-    - varnamelen
     - wastedassign
     - whitespace
     - wrapcheck
@@ -126,10 +133,6 @@ linters:
       min-complexity: 5
     nakedret:
       max-func-lines: 0
-    varnamelen:
-      min-name-length: 2
-      ignore-names:
-        - i
     gocritic:
       enabled-tags:
         - diagnostic
@@ -183,7 +186,6 @@ linters:
       - path: _test\.go
         linters:
           - dupl
-          - varnamelen
       # Allow time.Sleep in tests
       - path: _test\.go
         text: "time\\.Sleep"

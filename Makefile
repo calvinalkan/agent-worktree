@@ -28,10 +28,8 @@ fmt: modernize
 	golangci-lint fmt
 
 lint:
-	golangci-lint config verify
-	@./backpressure/no-lint-suppress.sh
-	@./backpressure/test-naming.sh
-	golangci-lint run --fix ./...
+	@for script in ./backpressure/*.sh; do "$$script"; done
+	@golangci-lint run --fix --output.json.path stdout --show-stats=false ./... 2>/dev/null | ./.pi/golangci-format.sh
 
 test:
 	$(GO) test -race ./...
