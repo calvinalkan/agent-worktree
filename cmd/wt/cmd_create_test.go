@@ -2322,3 +2322,323 @@ func Test_Create_Returns_Error_When_Name_Contains_Slash(t *testing.T) {
 
 	AssertContains(t, stderr, "invalid worktree name")
 }
+
+func Test_Create_Materializes_At_Custom_Path_When_Path_Flag_Given(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// Case 1: non-existent nested path outside baseDir.
+	customRoot := t.TempDir()
+	targetA := filepath.Join(customRoot, "nested", "wt-a")
+
+	stdout, stderr, code := cli.Run("--config", "config.json", "create", "--name", "custom-a", "--path", targetA, "--json")
+	if code != 0 {
+		t.Fatalf("create --path (non-existent) failed (code %d):\n%s", code, stderr)
+	}
+
+	var outA jsonCreateOutput
+
+	err := json.Unmarshal([]byte(stdout), &outA)
+	if err != nil {
+		t.Fatalf("unmarshal create json: %v\n%s", err, stdout)
+	}
+
+	if outA.Path != targetA {
+		t.Errorf("got path %q, want %q", outA.Path, targetA)
+	}
+
+	if outA.Branch != "custom-a" {
+		t.Errorf("got branch %q, want %q", outA.Branch, "custom-a")
+	}
+
+	gitFile, err := os.Stat(filepath.Join(targetA, ".git"))
+	if err != nil {
+		t.Fatalf("expected linked worktree .git pointer at %s: %v", targetA, err)
+	}
+
+	if gitFile.IsDir() {
+		t.Error("expected .git to be a linked worktree pointer file, not a directory")
+	}
+
+	// Case 2: existing empty directory (matching orchestrator layout contracts like T3 Code).
+	targetB := filepath.Join(customRoot, "empty-wt-b")
+
+	err = os.MkdirAll(targetB, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir empty target: %v", err)
+	}
+
+	stdout, stderr, code = cli.Run("--config", "config.json", "create", "--name", "custom-b", "--path", targetB, "--json")
+	if code != 0 {
+		t.Fatalf("create --path (empty dir) failed (code %d):\n%s", code, stderr)
+	}
+
+	var outB jsonCreateOutput
+
+	err = json.Unmarshal([]byte(stdout), &outB)
+	if err != nil {
+		t.Fatalf("unmarshal create json B: %v\n%s", err, stdout)
+	}
+
+	if outB.ID != 2 {
+		t.Errorf("expected sequential ID 2 across custom-path worktrees, got %d", outB.ID)
+	}
+
+	// Verify wt ls and wt info discover custom-path worktrees outside baseDir.
+	lsOut, lsStderr, lsCode := cli.Run("--config", "config.json", "ls", "--json")
+	if lsCode != 0 {
+		t.Fatalf("ls --json failed (code %d):\n%s", lsCode, lsStderr)
+	}
+
+	var listed []jsonWorktree
+
+	err = json.Unmarshal([]byte(lsOut), &listed)
+	if err != nil {
+		t.Fatalf("unmarshal ls json: %v\n%s", err, lsOut)
+	}
+
+	if len(listed) != 2 {
+		t.Fatalf("expected 2 listed worktrees, got %d: %+v", len(listed), listed)
+	}
+
+	infoPath, infoStderr, infoCode := cli.Run("--config", "config.json", "info", "custom-a", "--field", "path")
+	if infoCode != 0 {
+		t.Fatalf("info custom-a failed (code %d):\n%s", infoCode, infoStderr)
+	}
+
+	if !sameCanonicalPath(strings.TrimSpace(infoPath), targetA) {
+		t.Errorf("info path = %q, want %q", strings.TrimSpace(infoPath), targetA)
+	}
+}
+
+func Test_Create_Rejects_Unsafe_Path_When_Path_Flag_Invalid_Or_NonEmpty(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// Non-empty directory must be rejected without touching its contents.
+	nonEmptyDir := t.TempDir()
+	sentinel := filepath.Join(nonEmptyDir, "keep.txt")
+
+	err := os.WriteFile(sentinel, []byte("precious"), 0o600)
+	if err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--path", nonEmptyDir)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for non-empty --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, "already exists and is not empty")
+
+	data, err := os.ReadFile(sentinel)
+	if err != nil || string(data) != "precious" {
+		t.Fatalf("expected sentinel file untouched, got %q (err=%v)", string(data), err)
+	}
+
+	// Regular file path must be rejected.
+	_, stderr, code = cli.Run("--config", "config.json", "create", "--path", sentinel)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for file --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, "already exists and is not empty")
+
+	// Main repo root and .git directory must be rejected.
+	_, stderr, code = cli.Run("--config", "config.json", "create", "--path", cli.Dir)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for repo root --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, "repository root")
+
+	_, stderr, code = cli.Run("--config", "config.json", "create", "--path", filepath.Join(cli.Dir, ".git", "sub"))
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for .git --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, ".git directory")
+}
+
+func Test_Create_Decouples_Slash_Branch_From_Name_When_Branch_Flag_Given(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	const wantBranch = "t3/fix-auth"
+
+	customPath := filepath.Join(t.TempDir(), "t3-thread")
+
+	stdout, stderr, code := cli.Run(
+		"--config", "config.json",
+		"create",
+		"--branch", wantBranch,
+		"--path", customPath,
+		"--json",
+	)
+	if code != 0 {
+		t.Fatalf("create --branch failed (code %d):\n%s", code, stderr)
+	}
+
+	var out jsonCreateOutput
+
+	err := json.Unmarshal([]byte(stdout), &out)
+	if err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, stdout)
+	}
+
+	if out.Branch != wantBranch {
+		t.Errorf("got json branch %q, want %q", out.Branch, wantBranch)
+	}
+
+	if strings.Contains(out.Name, "/") {
+		t.Errorf("expected safe auto-generated worktree name without '/', got %q", out.Name)
+	}
+
+	git := NewGit(nil)
+
+	gotBranch, err := git.CurrentBranch(context.Background(), customPath)
+	if err != nil {
+		t.Fatalf("CurrentBranch failed: %v", err)
+	}
+
+	if gotBranch != wantBranch {
+		t.Errorf("git branch = %q, want %q", gotBranch, wantBranch)
+	}
+
+	fieldBranch, infoStderr, infoCode := cli.Run("--config", "config.json", "info", out.Name, "--field", "branch")
+	if infoCode != 0 {
+		t.Fatalf("info --field branch failed (code %d):\n%s", infoCode, infoStderr)
+	}
+
+	if strings.TrimSpace(fieldBranch) != wantBranch {
+		t.Errorf("info --field branch = %q, want %q", strings.TrimSpace(fieldBranch), wantBranch)
+	}
+}
+
+func Test_Create_Checks_Out_Existing_Branch_Without_Losing_Commits_When_Branch_Exists(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// Create branch t3/resume with a commit ahead of master, then switch back to master.
+	runTestGit(t, cli.Dir, "checkout", "-b", "t3/resume")
+	cli.WriteFile("resume.txt", "branch-specific-work")
+	runTestGit(t, cli.Dir, "add", "resume.txt")
+	runTestGit(t, cli.Dir, "commit", "-m", "branch commit")
+
+	branchTip := strings.TrimSpace(runTestGit(t, cli.Dir, "rev-parse", "HEAD"))
+
+	runTestGit(t, cli.Dir, "checkout", testBaseBranchMain)
+
+	targetPath := filepath.Join(t.TempDir(), "resumed-wt")
+
+	stdout, stderr, code := cli.Run(
+		"--config", "config.json",
+		"create",
+		"--branch", "t3/resume",
+		"--from-branch", testBaseBranchMain,
+		"--path", targetPath,
+		"--json",
+	)
+	if code != 0 {
+		t.Fatalf("create --branch existing failed (code %d):\n%s", code, stderr)
+	}
+
+	var out jsonCreateOutput
+
+	err := json.Unmarshal([]byte(stdout), &out)
+	if err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, stdout)
+	}
+
+	if out.Branch != "t3/resume" {
+		t.Errorf("got branch %q, want %q", out.Branch, "t3/resume")
+	}
+
+	gotTip := strings.TrimSpace(runTestGit(t, targetPath, "rev-parse", "HEAD"))
+	if gotTip != branchTip {
+		t.Errorf("existing branch commit lost: got HEAD %s, want %s", gotTip, branchTip)
+	}
+
+	content, err := os.ReadFile(filepath.Join(targetPath, "resume.txt"))
+	if err != nil || string(content) != "branch-specific-work" {
+		t.Errorf("expected resume.txt from existing branch, got %q (err=%v)", string(content), err)
+	}
+
+	// Attempting to check out the same branch in a second worktree must fail cleanly.
+	_, stderr, code = cli.Run(
+		"--config", "config.json",
+		"create",
+		"--branch", "t3/resume",
+		"--path", filepath.Join(t.TempDir(), "duplicate-wt"),
+	)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when branch already checked out, got %d", code)
+	}
+
+	AssertContains(t, stderr, "already checked out")
+}
+
+func Test_Create_Preserves_Existing_Branch_On_Rollback_When_PostCreate_Hook_Fails(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	createBranch(t, cli.Dir, "t3/keep-branch")
+	cli.WriteExecutable(".wt/hooks/post-create", "#!/bin/sh\nexit 1\n")
+
+	targetPath := filepath.Join(t.TempDir(), "failed-wt")
+
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--branch", "t3/keep-branch", "--path", targetPath)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when post-create fails, got %d", code)
+	}
+
+	AssertContains(t, stderr, "post-create hook failed")
+
+	_, statErr := os.Stat(targetPath)
+	if !os.IsNotExist(statErr) {
+		t.Errorf("expected rolled-back worktree dir %s to be removed", targetPath)
+	}
+
+	git := NewGit(nil)
+
+	exists, err := git.BranchExists(context.Background(), cli.Dir, "t3/keep-branch")
+	if err != nil {
+		t.Fatalf("BranchExists failed: %v", err)
+	}
+
+	if !exists {
+		t.Error("expected pre-existing branch t3/keep-branch to be preserved after rollback")
+	}
+}
+
+func Test_Create_Returns_Error_When_Branch_Name_Invalid(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	for _, bad := range []string{"bad..branch", "-leading-dash", "has space"} {
+		_, stderr, code := cli.Run("--config", "config.json", "create", "--branch", bad)
+		if code != 1 {
+			t.Errorf("expected exit code 1 for invalid branch %q, got %d", bad, code)
+		}
+
+		AssertContains(t, stderr, "invalid branch name")
+	}
+}

@@ -57,7 +57,7 @@ func execList(
 		return err
 	}
 
-	worktrees, err := findWorktreesWithPaths(repo.baseDir)
+	worktrees, err := findRepoWorktreesWithPaths(ctx, git, repo)
 	if err != nil {
 		return fmt.Errorf("scanning worktrees: %w", err)
 	}
@@ -78,7 +78,8 @@ func outputListTable(stdout, stderr io.Writer, worktrees []WorktreeWithPath) err
 
 	fprintf(stdout, "%-15s %-50s %s\n", "NAME", "PATH", "CREATED")
 
-	for _, wt := range worktrees {
+	for i := range worktrees {
+		wt := &worktrees[i]
 		age := formatAge(wt.Created)
 		fprintf(stdout, "%-15s %-50s %s\n", wt.Name, wt.Path, age)
 	}
@@ -122,6 +123,7 @@ type jsonWorktree struct {
 	AgentID    string    `json:"agent_id"`
 	ID         int       `json:"id"`
 	Path       string    `json:"path"`
+	Branch     string    `json:"branch"`
 	BaseBranch string    `json:"base_branch"`
 	Backend    string    `json:"backend"`
 	Created    time.Time `json:"created"`
@@ -130,12 +132,14 @@ type jsonWorktree struct {
 func outputListJSON(output io.Writer, worktrees []WorktreeWithPath) error {
 	result := make([]jsonWorktree, len(worktrees))
 
-	for i, wt := range worktrees {
+	for i := range worktrees {
+		wt := &worktrees[i]
 		result[i] = jsonWorktree{
 			Name:       wt.Name,
 			AgentID:    wt.AgentID,
 			ID:         wt.ID,
 			Path:       wt.Path,
+			Branch:     effectiveWorktreeBranch(&wt.WorktreeInfo),
 			BaseBranch: wt.BaseBranch,
 			Backend:    effectiveWorktreeBackend(wt.Backend),
 			Created:    wt.Created,

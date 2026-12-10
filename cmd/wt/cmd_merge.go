@@ -90,7 +90,7 @@ func execMerge(
 		return fmt.Errorf("%w: %w", errReadingMergeMetadata, err)
 	}
 
-	wt, err := resolveTargetWorktree(repo.baseDir, cfg.EffectiveCwd, args, errWorktreeNotFoundMerge)
+	wt, err := resolveTargetWorktree(ctx, git, repo, cfg.EffectiveCwd, args, errWorktreeNotFoundMerge)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func execMerge(
 	}
 
 	if dryRun {
-		return printDryRun(stderr, featureBranch, targetBranch, targetWtPath, repo.mainRepoRoot, wt.Path, wt.Name, commitCount, keep)
+		return printDryRun(stderr, featureBranch, targetBranch, targetWtPath, repo.mainRepoRoot, wt.Path, commitCount, keep)
 	}
 
 	retryCmd := "wt merge"
@@ -237,7 +237,7 @@ func mergeWithLock(
 
 func printDryRun(
 	out io.Writer,
-	feature, target, targetWtPath, mainRepoRoot, wtPath, name string,
+	feature, target, targetWtPath, mainRepoRoot, wtPath string,
 	commitCount int,
 	keep bool,
 ) error {
@@ -275,7 +275,7 @@ func printDryRun(
 		fprintf(out, "  %d. Remove worktree: %s\n", step, wtPath)
 		step++
 
-		fprintf(out, "  %d. Delete branch: %s\n", step, name)
+		fprintf(out, "  %d. Delete branch: %s\n", step, feature)
 	}
 
 	fprintln(out)

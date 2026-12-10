@@ -315,7 +315,7 @@ func sanitizeZFSComponent(raw string) string {
 }
 
 // selectBackend resolves the requested backend ("auto", "git", "reflink", "zfs")
-// into a concrete backend and optional zfsPlan.
+// into a concrete backend and optional zfsPlan using repo.baseDir as the target directory.
 func selectBackend(
 	ctx context.Context,
 	requested string,
@@ -372,17 +372,17 @@ func selectBackend(
 }
 
 // reconcileClonedWorkingTree aligns a CoW-cloned worktree (reflink or zfs) with
-// the requested target branch, --with-changes, and --no-copy flags while keeping
-// gitignored warm caches intact by default.
+// the requested targetRef (the checked-out branch tip), --with-changes, and --no-copy flags
+// while keeping gitignored warm caches intact by default.
 func reconcileClonedWorkingTree(
 	ctx context.Context,
 	git *Git,
-	srcWorktreeRoot, mainRepoRoot, wtPath, baseDir, baseBranch string,
+	srcWorktreeRoot, mainRepoRoot, wtPath, baseDir, targetRef string,
 	copyPaths []string,
-	opts createOptions,
+	opts *createOptions,
 ) error {
 	if opts.noCopy {
-		err := git.ResetHard(ctx, wtPath, baseBranch)
+		err := git.ResetHard(ctx, wtPath, targetRef)
 		if err != nil {
 			return err
 		}
@@ -400,7 +400,7 @@ func reconcileClonedWorkingTree(
 	}
 
 	if !opts.withChanges {
-		err := git.ResetHard(ctx, wtPath, baseBranch)
+		err := git.ResetHard(ctx, wtPath, targetRef)
 		if err != nil {
 			return err
 		}
@@ -414,7 +414,7 @@ func reconcileClonedWorkingTree(
 		wtHead, wtErr := git.HeadCommit(ctx, wtPath)
 
 		if srcErr != nil || wtErr != nil || srcHead != wtHead {
-			err := git.ResetHard(ctx, wtPath, baseBranch)
+			err := git.ResetHard(ctx, wtPath, targetRef)
 			if err != nil {
 				return err
 			}
@@ -444,16 +444,25 @@ func materializeReflinkWorktree(
 	ctx context.Context,
 	git *Git,
 	repo repoContext,
-	srcWorktreeRoot, wtPath, baseBranch string,
+	srcWorktreeRoot, wtPath, branch, baseBranch string,
+	useExistingBranch bool,
 	info *WorktreeInfo,
 	lock *repoLock,
 	copyPaths []string,
-	opts createOptions,
+	opts *createOptions,
 ) error {
-	err := git.WorktreeAddNoCheckout(ctx, repo.mainRepoRoot, wtPath, info.Name, baseBranch)
+	var err error
+	if useExistingBranch {
+		err = git.WorktreeAddExistingNoCheckout(ctx, repo.mainRepoRoot, wtPath, branch)
+	} else {
+		err = git.WorktreeAddNoCheckout(ctx, repo.mainRepoRoot, wtPath, branch, baseBranch)
+	}
+
 	if err != nil {
 		return err
 	}
+
+	deleteBranchOnRollback := !useExistingBranch
 
 	err = writeWorktreeInfo(wtPath, info)
 	if err != nil {
@@ -464,6 +473,7 @@ func materializeReflinkWorktree(
 			repo.mainRepoRoot,
 			wtPath,
 			info,
+			deleteBranchOnRollback,
 			fmt.Errorf("writing worktree metadata: %w", err),
 		)
 	}
@@ -473,7 +483,7 @@ func materializeReflinkWorktree(
 	if !opts.noCopy {
 		err = copyWorkingTreeReflink(ctx, srcWorktreeRoot, wtPath, repo.baseDir)
 		if err != nil {
-			return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, err)
+			return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
 		}
 
 		srcIndex, srcIdxErr := git.GitPath(ctx, srcWorktreeRoot, "index")
@@ -491,12 +501,12 @@ func materializeReflinkWorktree(
 		repo.mainRepoRoot,
 		wtPath,
 		repo.baseDir,
-		baseBranch,
+		branch,
 		copyPaths,
 		opts,
 	)
 	if err != nil {
-		return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, err)
+		return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
 	}
 
 	return nil
@@ -510,11 +520,12 @@ func materializeZFSWorktree(
 	git *Git,
 	repo repoContext,
 	plan zfsPlan,
-	srcWorktreeRoot, wtPath, baseBranch string,
+	srcWorktreeRoot, wtPath, branch, baseBranch string,
+	useExistingBranch bool,
 	info *WorktreeInfo,
 	lock *repoLock,
 	copyPaths []string,
-	opts createOptions,
+	opts *createOptions,
 	allowPrompt bool,
 ) error {
 	repoComp := sanitizeZFSComponent(getRepoName(repo.mainRepoRoot))
@@ -540,13 +551,15 @@ func materializeZFSWorktree(
 		Snapshot: snapshotName,
 	}
 
-	attachErr := attachClonedDirAsGitWorktree(ctx, git, repo.mainRepoRoot, wtPath, info.Name, baseBranch)
+	attachErr := attachClonedDirAsGitWorktree(ctx, git, repo.mainRepoRoot, wtPath, branch, baseBranch, useExistingBranch)
 	if attachErr != nil {
 		_ = zfs.destroyCloneAndSnapshot(ctx, cloneDataset, snapshotName)
 		_ = os.RemoveAll(wtPath)
 
 		return attachErr
 	}
+
+	deleteBranchOnRollback := !useExistingBranch
 
 	err = writeWorktreeInfo(wtPath, info)
 	if err != nil {
@@ -557,6 +570,7 @@ func materializeZFSWorktree(
 			repo.mainRepoRoot,
 			wtPath,
 			info,
+			deleteBranchOnRollback,
 			fmt.Errorf("writing worktree metadata: %w", err),
 		)
 	}
@@ -565,7 +579,7 @@ func materializeZFSWorktree(
 
 	reconcileSrc := srcWorktreeRoot
 	if opts.withChanges && filepath.Clean(srcWorktreeRoot) != filepath.Clean(repo.mainRepoRoot) {
-		err = git.ResetHard(ctx, wtPath, baseBranch)
+		err = git.ResetHard(ctx, wtPath, branch)
 		if err == nil {
 			err = git.CleanUntracked(ctx, wtPath, false, worktreeExcludePattern)
 		}
@@ -575,7 +589,7 @@ func materializeZFSWorktree(
 		}
 
 		if err != nil {
-			return rollbackCreatedWorktree(ctx, zfs, git, repo.mainRepoRoot, wtPath, info, err)
+			return rollbackCreatedWorktree(ctx, zfs, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
 		}
 
 		return nil
@@ -588,12 +602,12 @@ func materializeZFSWorktree(
 		repo.mainRepoRoot,
 		wtPath,
 		repo.baseDir,
-		baseBranch,
+		branch,
 		copyPaths,
 		opts,
 	)
 	if err != nil {
-		return rollbackCreatedWorktree(ctx, zfs, git, repo.mainRepoRoot, wtPath, info, err)
+		return rollbackCreatedWorktree(ctx, zfs, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
 	}
 
 	return nil
@@ -605,11 +619,18 @@ func attachClonedDirAsGitWorktree(
 	ctx context.Context,
 	git *Git,
 	mainRepoRoot, clonePath, branchName, baseBranch string,
+	useExistingBranch bool,
 ) error {
 	tmpWt := clonePath + ".wt-attach"
 	_ = os.RemoveAll(tmpWt)
 
-	err := git.WorktreeAddNoCheckout(ctx, mainRepoRoot, tmpWt, branchName, baseBranch)
+	var err error
+	if useExistingBranch {
+		err = git.WorktreeAddExistingNoCheckout(ctx, mainRepoRoot, tmpWt, branchName)
+	} else {
+		err = git.WorktreeAddNoCheckout(ctx, mainRepoRoot, tmpWt, branchName, baseBranch)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -617,7 +638,10 @@ func attachClonedDirAsGitWorktree(
 	cleanupTmp := func() {
 		_ = os.RemoveAll(tmpWt)
 		_ = git.WorktreePrune(ctx, mainRepoRoot)
-		_ = git.BranchDelete(ctx, mainRepoRoot, branchName, true)
+
+		if !useExistingBranch {
+			_ = git.BranchDelete(ctx, mainRepoRoot, branchName, true)
+		}
 	}
 
 	wtIndex, err := git.GitPath(ctx, tmpWt, "index")
@@ -658,7 +682,10 @@ func attachClonedDirAsGitWorktree(
 	err = git.WorktreeRepair(ctx, mainRepoRoot, clonePath)
 	if err != nil {
 		_ = git.WorktreePrune(ctx, mainRepoRoot)
-		_ = git.BranchDelete(ctx, mainRepoRoot, branchName, true)
+
+		if !useExistingBranch {
+			_ = git.BranchDelete(ctx, mainRepoRoot, branchName, true)
+		}
 
 		return err
 	}

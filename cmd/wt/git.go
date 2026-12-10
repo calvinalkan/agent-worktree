@@ -12,6 +12,7 @@ import (
 // Static errors for git operations.
 var (
 	ErrNotGitRepository  = errors.New("not a git repository (use -C to specify repo path)")
+	ErrInvalidBranchName = errors.New("invalid branch name")
 	ErrGitWorktreeAdd    = errors.New("creating worktree")
 	ErrGitWorktreeRemove = errors.New("removing worktree")
 	ErrGitWorktreePrune  = errors.New("pruning worktree metadata")
@@ -147,6 +148,18 @@ func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBra
 	return nil
 }
 
+// WorktreeAddExisting creates a linked worktree checking out an existing branch.
+func (g *Git) WorktreeAddExisting(ctx context.Context, repoRoot, wtPath, branch string) error {
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", wtPath, branch)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
 // WorktreeAddNoCheckout creates a linked worktree and branch without populating tracked files.
 func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
 	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "-b", branch, wtPath, baseBranch)
@@ -154,6 +167,40 @@ func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branc
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// WorktreeAddExistingNoCheckout creates a linked worktree for an existing branch without populating tracked files.
+func (g *Git) WorktreeAddExistingNoCheckout(ctx context.Context, repoRoot, wtPath, branch string) error {
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", wtPath, branch)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// ValidateBranchName checks whether branch is a valid git branch name.
+func (g *Git) ValidateBranchName(ctx context.Context, dir, branch string) error {
+	trimmed := strings.TrimSpace(branch)
+	if trimmed == "" || trimmed != branch || strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("%w: %q", ErrInvalidBranchName, branch)
+	}
+
+	cmd := g.newCmdInDir(ctx, dir, "check-ref-format", "--branch", branch)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%w %q: %s", ErrInvalidBranchName, branch, msg)
+		}
+
+		return fmt.Errorf("%w: %q", ErrInvalidBranchName, branch)
 	}
 
 	return nil
@@ -278,8 +325,14 @@ func (g *Git) BranchDelete(ctx context.Context, repoRoot, branch string, force b
 	return nil
 }
 
-// WorktreeList returns paths of all worktrees for the repo.
-func (g *Git) WorktreeList(ctx context.Context, repoRoot string) ([]string, error) {
+// gitWorktreeEntry represents one entry from `git worktree list --porcelain`.
+type gitWorktreeEntry struct {
+	Path   string
+	Branch string
+}
+
+// ListWorktreeEntries returns the path and checked-out branch (if any) of every worktree for repoRoot.
+func (g *Git) ListWorktreeEntries(ctx context.Context, repoRoot string) ([]gitWorktreeEntry, error) {
 	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "list", "--porcelain")
 
 	out, err := cmd.Output()
@@ -287,13 +340,32 @@ func (g *Git) WorktreeList(ctx context.Context, repoRoot string) ([]string, erro
 		return nil, fmt.Errorf("%w: %w", ErrGitWorktreeList, err)
 	}
 
-	// Parse "worktree <path>" lines
-	var paths []string
+	var entries []gitWorktreeEntry
+
+	current := -1
 
 	for line := range strings.SplitSeq(string(out), "\n") {
 		if after, ok := strings.CutPrefix(line, "worktree "); ok {
-			paths = append(paths, after)
+			entries = append(entries, gitWorktreeEntry{Path: after})
+			current = len(entries) - 1
+		} else if after, ok := strings.CutPrefix(line, "branch refs/heads/"); ok && current >= 0 {
+			entries[current].Branch = after
 		}
+	}
+
+	return entries, nil
+}
+
+// WorktreeList returns paths of all worktrees for the repo.
+func (g *Git) WorktreeList(ctx context.Context, repoRoot string) ([]string, error) {
+	entries, err := g.ListWorktreeEntries(ctx, repoRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		paths = append(paths, entry.Path)
 	}
 
 	return paths, nil

@@ -690,3 +690,172 @@ func Test_Remove_Returns_Error_When_Running_From_Inside_Target_Worktree(t *testi
 		t.Error("expected worktree not to be deleted when running from inside it")
 	}
 }
+
+func Test_Remove_Deletes_Worktree_And_Slash_Branch_When_Path_Flag_Given(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	targetPath := filepath.Join(t.TempDir(), "custom-rm-wt")
+
+	_, stderr, code := c.Run("--config", "config.json", "create", "--branch", "t3/cleanup-me", "--path", targetPath)
+	if code != 0 {
+		t.Fatalf("create failed (code %d):\n%s", code, stderr)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", targetPath, "--with-branch", "--force")
+	if code != 0 {
+		t.Fatalf("remove --path failed (code %d):\n%s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "Removed worktree:")
+	AssertContains(t, stderr, "Deleted branch: t3/cleanup-me")
+
+	_, statErr := os.Stat(targetPath)
+	if !os.IsNotExist(statErr) {
+		t.Errorf("expected %s to be removed", targetPath)
+	}
+
+	git := NewGit(nil)
+
+	exists, err := git.BranchExists(t.Context(), c.Dir, "t3/cleanup-me")
+	if err != nil {
+		t.Fatalf("BranchExists failed: %v", err)
+	}
+
+	if exists {
+		t.Error("expected branch t3/cleanup-me to be deleted")
+	}
+}
+
+func Test_Remove_Handles_Missing_And_Partial_Worktrees_When_Path_And_Force_Given(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// Case 1: Worktree folder already deleted on disk while still registered in git.
+	missingPath := filepath.Join(t.TempDir(), "already-gone")
+
+	_, stderr, code := c.Run("--config", "config.json", "create", "--branch", "t3/missing-dir", "--path", missingPath)
+	if code != 0 {
+		t.Fatalf("create missingPath failed: %s", stderr)
+	}
+
+	err := os.RemoveAll(missingPath)
+	if err != nil {
+		t.Fatalf("manual remove failed: %v", err)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", missingPath, "--with-branch", "--force")
+	if code != 0 {
+		t.Fatalf("remove --path missing registered worktree failed (code %d):\n%s", code, stderr)
+	}
+
+	git := NewGit(nil)
+
+	exists, err := git.BranchExists(t.Context(), c.Dir, "t3/missing-dir")
+	if err != nil {
+		t.Fatalf("BranchExists failed: %v", err)
+	}
+
+	if exists {
+		t.Error("expected stale branch t3/missing-dir deleted on prune")
+	}
+
+	// Case 2: Non-existent unregistered path fails without --force, succeeds idempotently with --force.
+	neverExisted := filepath.Join(t.TempDir(), "does-not-exist")
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", neverExisted)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for nonexistent --path without --force, got %d", code)
+	}
+
+	AssertContains(t, stderr, "worktree not found")
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", neverExisted, "--force")
+	if code != 0 {
+		t.Fatalf("expected exit code 0 for nonexistent --path with --force, got %d\nstderr: %s", code, stderr)
+	}
+
+	// Case 3: Partially deleted worktree (.wt/worktree.json and .git pointer removed).
+	partialPath := filepath.Join(t.TempDir(), "partial-wt")
+
+	_, stderr, code = c.Run("--config", "config.json", "create", "--branch", "t3/partial-dir", "--path", partialPath)
+	if code != 0 {
+		t.Fatalf("create partialPath failed: %s", stderr)
+	}
+
+	err = os.RemoveAll(filepath.Join(partialPath, ".wt"))
+	if err != nil {
+		t.Fatalf("remove .wt: %v", err)
+	}
+
+	err = os.Remove(filepath.Join(partialPath, ".git"))
+	if err != nil {
+		t.Fatalf("remove .git: %v", err)
+	}
+
+	_, _, code = c.Run("--config", "config.json", "remove", "--path", partialPath)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for partial worktree without --force, got %d", code)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", partialPath, "--with-branch", "--force")
+	if code != 0 {
+		t.Fatalf("remove --path partial worktree with --force failed (code %d):\n%s", code, stderr)
+	}
+
+	_, statErr := os.Stat(partialPath)
+	if !os.IsNotExist(statErr) {
+		t.Errorf("expected partial worktree %s removed", partialPath)
+	}
+}
+
+func Test_Remove_Refuses_Unrelated_Dir_And_Invalid_Args_When_Path_Flag_Unsafe(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// Unrelated directory MUST never be deleted, even with --force.
+	unrelated := t.TempDir()
+	sentinel := filepath.Join(unrelated, "important.txt")
+
+	err := os.WriteFile(sentinel, []byte("do-not-delete"), 0o600)
+	if err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	_, stderr, code := c.Run("--config", "config.json", "remove", "--path", unrelated, "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for unrelated --path --force, got %d", code)
+	}
+
+	AssertContains(t, stderr, "not a wt-managed worktree")
+
+	data, err := os.ReadFile(sentinel)
+	if err != nil || string(data) != "do-not-delete" {
+		t.Fatalf("unrelated directory sentinel was modified or deleted: %q (err=%v)", string(data), err)
+	}
+
+	// Main repository root must never be deleted.
+	_, stderr, code = c.Run("--config", "config.json", "remove", "--path", c.Dir, "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when removing main repo via --path, got %d", code)
+	}
+
+	AssertContains(t, stderr, "cannot remove the main repository")
+
+	// Specifying both positional name and --path must fail.
+	_, stderr, code = c.Run("--config", "config.json", "remove", "some-name", "--path", unrelated)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when both name and --path provided, got %d", code)
+	}
+
+	AssertContains(t, stderr, "cannot specify both")
+}

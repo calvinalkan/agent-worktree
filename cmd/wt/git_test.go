@@ -638,6 +638,18 @@ func testGitCmdInDir(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// runTestGit executes git in dir and fails the test if it exits non-zero.
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	out, err := testGitCmdInDir(dir, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
+	}
+
+	return string(out)
+}
+
 // writeTestFile writes content to a file for testing purposes.
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()

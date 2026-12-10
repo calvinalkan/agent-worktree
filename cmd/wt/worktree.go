@@ -20,6 +20,10 @@ var (
 
 	errNotInWorktree            = errors.New("this is a regular branch, not a worktree (use wt list to find worktrees)")
 	errInvalidWorktreeName      = errors.New("invalid worktree name (must be a single directory name without '/' or '..')")
+	errInvalidWorktreePath      = errors.New("invalid worktree path")
+	errWorktreePathExists       = errors.New("target path already exists and is not empty")
+	errPathInsideGitDir         = errors.New("worktree path cannot be inside .git directory")
+	errPathOverlapsRepo         = errors.New("worktree path cannot be the repository root or an ancestor of it")
 	errUncommittedChanges       = errors.New("uncommitted changes")
 	errCannotDeleteFromInside   = errors.New("cannot delete worktree while running from inside it")
 	errReadOnlyGitDir           = errors.New("git directory is read-only (run worktree lifecycle commands outside a worktree-scoped sandbox)")
@@ -40,10 +44,25 @@ type WorktreeInfo struct {
 	Name       string           `json:"name"`
 	AgentID    string           `json:"agent_id"`
 	ID         int              `json:"id"`
+	Branch     string           `json:"branch,omitempty"`
 	BaseBranch string           `json:"base_branch"`
 	Backend    string           `json:"backend,omitempty"`
 	ZFS        *ZFSWorktreeInfo `json:"zfs,omitempty"`
 	Created    time.Time        `json:"created"`
+}
+
+// effectiveWorktreeBranch returns the branch stored in info, falling back to Name
+// for legacy metadata files created before the branch field existed.
+func effectiveWorktreeBranch(info *WorktreeInfo) string {
+	if info == nil {
+		return ""
+	}
+
+	if info.Branch != "" {
+		return info.Branch
+	}
+
+	return info.Name
 }
 
 // WorktreeWithPath combines WorktreeInfo with its filesystem path.
@@ -91,6 +110,108 @@ func validateWorktreeName(name string) error {
 
 	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) || !filepath.IsLocal(name) {
 		return fmt.Errorf("%w: %q", errInvalidWorktreeName, name)
+	}
+
+	return nil
+}
+
+// resolveCustomWorktreePath normalizes an explicit --path value into an absolute clean path.
+func resolveCustomWorktreePath(rawPath, effectiveCwd string, env map[string]string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || trimmed != rawPath {
+		return "", fmt.Errorf("%w: %q", errInvalidWorktreePath, rawPath)
+	}
+
+	expanded := ExpandPath(trimmed, env)
+	if !filepath.IsAbs(expanded) {
+		expanded = filepath.Join(effectiveCwd, expanded)
+	}
+
+	cleaned := filepath.Clean(expanded)
+	if cleaned == string(filepath.Separator) || cleaned == "." || cleaned == "" {
+		return "", fmt.Errorf("%w: %q", errInvalidWorktreePath, rawPath)
+	}
+
+	return cleaned, nil
+}
+
+// canonicalPath resolves symlinks along the existing portion of path for reliable comparisons.
+func canonicalPath(path string) string {
+	cleaned := filepath.Clean(path)
+
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err == nil {
+		return filepath.Clean(resolved)
+	}
+
+	// Walk up until an existing ancestor is found, then re-append the non-existent tail.
+	dir := cleaned
+
+	var tail []string
+
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return cleaned
+		}
+
+		tail = append(tail, filepath.Base(dir))
+		dir = parent
+
+		resolvedParent, parentErr := filepath.EvalSymlinks(dir)
+		if parentErr == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolvedParent)
+
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+// sameCanonicalPath reports whether two paths refer to the same filesystem location.
+func sameCanonicalPath(a, b string) bool {
+	return canonicalPath(a) == canonicalPath(b)
+}
+
+// validateCustomCreatePath verifies that an explicit --path target is safe for worktree creation.
+// Allows a non-existent path or an existing empty directory.
+func validateCustomCreatePath(wtPath, mainRepoRoot, gitCommonDir string) error {
+	canonTarget := canonicalPath(wtPath)
+	canonRepo := canonicalPath(mainRepoRoot)
+	canonGit := canonicalPath(gitCommonDir)
+
+	if isInsidePath(canonRepo, canonTarget) {
+		return fmt.Errorf("%w: %s", errPathOverlapsRepo, wtPath)
+	}
+
+	if isInsidePath(canonTarget, canonGit) {
+		return fmt.Errorf("%w: %s", errPathInsideGitDir, wtPath)
+	}
+
+	stat, err := os.Lstat(wtPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+
+		return fmt.Errorf("checking target path %s: %w", wtPath, err)
+	}
+
+	if !stat.IsDir() {
+		return fmt.Errorf("%w: %s", errWorktreePathExists, wtPath)
+	}
+
+	entries, err := os.ReadDir(wtPath)
+	if err != nil {
+		return fmt.Errorf("reading target directory %s: %w", wtPath, err)
+	}
+
+	if len(entries) > 0 {
+		return fmt.Errorf("%w: %s", errWorktreePathExists, wtPath)
 	}
 
 	return nil
@@ -245,8 +366,8 @@ func findWorktrees(searchDir string) ([]WorktreeInfo, error) {
 	}
 
 	worktrees := make([]WorktreeInfo, 0, len(withPaths))
-	for _, wt := range withPaths {
-		worktrees = append(worktrees, wt.WorktreeInfo)
+	for i := range withPaths {
+		worktrees = append(worktrees, withPaths[i].WorktreeInfo)
 	}
 
 	return worktrees, nil
@@ -256,16 +377,16 @@ func findWorktrees(searchDir string) ([]WorktreeInfo, error) {
 func findWorktreeByIdentifier(worktrees []WorktreeWithPath, identifier string) (WorktreeWithPath, bool) {
 	id, err := strconv.Atoi(identifier)
 	if err == nil {
-		for _, wt := range worktrees {
-			if wt.ID == id {
-				return wt, true
+		for i := range worktrees {
+			if worktrees[i].ID == id {
+				return worktrees[i], true
 			}
 		}
 	}
 
-	for _, wt := range worktrees {
-		if wt.Name == identifier || wt.AgentID == identifier {
-			return wt, true
+	for i := range worktrees {
+		if worktrees[i].Name == identifier || worktrees[i].AgentID == identifier {
+			return worktrees[i], true
 		}
 	}
 
@@ -293,17 +414,62 @@ func findWorktreeRoot(startDir string) (string, error) {
 	}
 }
 
+// findRepoWorktreesWithPaths discovers wt-managed worktrees in repo.baseDir as well as
+// any linked worktrees registered with git outside repo.baseDir (created via --path).
+func findRepoWorktreesWithPaths(ctx context.Context, git *Git, repo repoContext) ([]WorktreeWithPath, error) {
+	baseWorktrees, err := findWorktreesWithPaths(repo.baseDir)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]bool, len(baseWorktrees)+1)
+	seen[canonicalPath(repo.mainRepoRoot)] = true
+
+	for i := range baseWorktrees {
+		seen[canonicalPath(baseWorktrees[i].Path)] = true
+	}
+
+	result := baseWorktrees
+
+	gitPaths, gitErr := git.WorktreeList(ctx, repo.mainRepoRoot)
+	if gitErr == nil {
+		for _, wtPath := range gitPaths {
+			canon := canonicalPath(wtPath)
+			if seen[canon] {
+				continue
+			}
+
+			info, readErr := readWorktreeInfo(wtPath)
+			if readErr != nil {
+				continue
+			}
+
+			seen[canon] = true
+
+			result = append(result, WorktreeWithPath{
+				WorktreeInfo: info,
+				Path:         wtPath,
+			})
+		}
+	}
+
+	return result, nil
+}
+
 // resolveTargetWorktree resolves either an explicit identifier (name, agent_id, or numeric id)
 // or the worktree containing effectiveCwd when no positional identifier was given.
 func resolveTargetWorktree(
-	baseDir, effectiveCwd string,
+	ctx context.Context,
+	git *Git,
+	repo repoContext,
+	effectiveCwd string,
 	args []string,
 	notFoundErr error,
 ) (WorktreeWithPath, error) {
 	if len(args) > 0 {
 		identifier := args[0]
 
-		worktrees, findErr := findWorktreesWithPaths(baseDir)
+		worktrees, findErr := findRepoWorktreesWithPaths(ctx, git, repo)
 		if findErr != nil {
 			return WorktreeWithPath{}, fmt.Errorf("scanning worktrees: %w", findErr)
 		}
@@ -311,7 +477,7 @@ func resolveTargetWorktree(
 		wt, found := findWorktreeByIdentifier(worktrees, identifier)
 		if !found {
 			if validateWorktreeName(identifier) == nil {
-				directPath := filepath.Join(baseDir, identifier)
+				directPath := filepath.Join(repo.baseDir, identifier)
 
 				_, readErr := readWorktreeInfo(directPath)
 				if readErr != nil && !errors.Is(readErr, ErrNotWtWorktree) {
@@ -525,13 +691,15 @@ func rebaseOnto(ctx context.Context, git *Git, wtPath, targetRef, retryCmd strin
 	)
 }
 
-// rollbackCreatedWorktree removes a newly created worktree and branch after a setup failure.
+// rollbackCreatedWorktree removes a newly created worktree (and optionally its branch)
+// after a setup failure. Pre-existing branches checked out via --branch are preserved.
 func rollbackCreatedWorktree(
 	ctx context.Context,
 	zfs *ZFSRunner,
 	git *Git,
 	mainRepoRoot, wtPath string,
 	info *WorktreeInfo,
+	deleteBranch bool,
 	cause error,
 ) error {
 	var rmErr error
@@ -545,14 +713,13 @@ func rollbackCreatedWorktree(
 		rmErr = git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
 	}
 
-	branch := ""
-	if info != nil {
-		branch = info.Name
-	}
-
 	var brErr error
-	if branch != "" {
-		brErr = git.BranchDelete(ctx, mainRepoRoot, branch, true)
+
+	if deleteBranch {
+		branch := effectiveWorktreeBranch(info)
+		if branch != "" {
+			brErr = git.BranchDelete(ctx, mainRepoRoot, branch, true)
+		}
 	}
 
 	return errors.Join(cause, rmErr, brErr)
@@ -575,7 +742,7 @@ func CleanupWorktree(
 		return fmt.Errorf("%w: %w", errPreDeleteHookAbortDelete, err)
 	}
 
-	branchToDelete := info.Name
+	branchToDelete := effectiveWorktreeBranch(info)
 
 	if deleteBranch {
 		currentBranch, branchLookupErr := git.CurrentBranch(ctx, wtPath)

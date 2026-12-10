@@ -86,7 +86,7 @@ func execPush(
 		return fmt.Errorf("%w: %w", errReadingPushMetadata, err)
 	}
 
-	wt, err := resolveTargetWorktree(repo.baseDir, cfg.EffectiveCwd, args, errWorktreeNotFoundPush)
+	wt, err := resolveTargetWorktree(ctx, git, repo, cfg.EffectiveCwd, args, errWorktreeNotFoundPush)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func execPush(
 	}
 
 	if dryRun {
-		return printPushDryRun(stderr, featureBranch, remote, targetBranch, wt.Path, wt.Name, keep, commitCount)
+		return printPushDryRun(stderr, featureBranch, remote, targetBranch, wt.Path, keep, commitCount)
 	}
 
 	retryCmd := "wt push"
@@ -237,7 +237,7 @@ func isPushRejected(err error) bool {
 
 func printPushDryRun(
 	out io.Writer,
-	feature, remote, targetBranch, wtPath, name string,
+	feature, remote, targetBranch, wtPath string,
 	keep bool,
 	commitCount int,
 ) error {
@@ -274,7 +274,7 @@ func printPushDryRun(
 		fprintf(out, "  %d. Remove worktree: %s\n", step, wtPath)
 		step++
 
-		fprintf(out, "  %d. Delete local branch: %s\n", step, name)
+		fprintf(out, "  %d. Delete local branch: %s\n", step, feature)
 	}
 
 	fprintln(out)

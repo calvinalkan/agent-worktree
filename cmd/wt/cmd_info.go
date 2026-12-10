@@ -12,7 +12,7 @@ import (
 
 // Errors for info command.
 var (
-	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created, backend)")
+	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created, backend, branch)")
 	errWorktreeNotFoundInfo = errors.New("worktree not found")
 )
 
@@ -21,7 +21,7 @@ func InfoCmd(cfg Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
-	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created, backend")
+	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created, backend, branch")
 
 	return &Command{
 		Flags: flags,
@@ -73,7 +73,7 @@ func execInfo(
 		return err
 	}
 
-	wt, err := resolveTargetWorktree(repo.baseDir, cfg.EffectiveCwd, args, errWorktreeNotFoundInfo)
+	wt, err := resolveTargetWorktree(ctx, git, repo, cfg.EffectiveCwd, args, errWorktreeNotFoundInfo)
 	if err != nil {
 		return err
 	}
@@ -105,6 +105,8 @@ func outputField(stdout io.Writer, info *WorktreeInfo, path, field string) error
 		fprintln(stdout, info.Created.Format("2006-01-02T15:04:05Z"))
 	case "backend":
 		fprintln(stdout, effectiveWorktreeBackend(info.Backend))
+	case "branch":
+		fprintln(stdout, effectiveWorktreeBranch(info))
 	default:
 		return fmt.Errorf("%w: %s", errInvalidField, field)
 	}
@@ -117,6 +119,7 @@ func outputInfoText(stdout io.Writer, info *WorktreeInfo, path string) error {
 	fprintf(stdout, "agent_id:    %s\n", info.AgentID)
 	fprintf(stdout, "id:          %d\n", info.ID)
 	fprintf(stdout, "path:        %s\n", path)
+	fprintf(stdout, "branch:      %s\n", effectiveWorktreeBranch(info))
 	fprintf(stdout, "base_branch: %s\n", info.BaseBranch)
 	fprintf(stdout, "backend:     %s\n", effectiveWorktreeBackend(info.Backend))
 	fprintf(stdout, "created:     %s\n", info.Created.Format("2006-01-02T15:04:05Z"))
@@ -129,6 +132,7 @@ type infoJSON struct {
 	AgentID    string `json:"agent_id"`
 	ID         int    `json:"id"`
 	Path       string `json:"path"`
+	Branch     string `json:"branch"`
 	BaseBranch string `json:"base_branch"`
 	Backend    string `json:"backend"`
 	Created    string `json:"created"`
@@ -140,6 +144,7 @@ func outputInfoJSON(stdout io.Writer, info *WorktreeInfo, path string) error {
 		AgentID:    info.AgentID,
 		ID:         info.ID,
 		Path:       path,
+		Branch:     effectiveWorktreeBranch(info),
 		BaseBranch: info.BaseBranch,
 		Backend:    effectiveWorktreeBackend(info.Backend),
 		Created:    info.Created.Format("2006-01-02T15:04:05Z"),

@@ -188,7 +188,7 @@ func Test_Create_Reflink_Backend_Clones_Warm_Caches_And_Resets_Dirty_Files_When_
 		cfg,
 		git,
 		cli.Env,
-		createOptions{customName: "reflink-clean", jsonOutput: true},
+		&createOptions{customName: "reflink-clean", jsonOutput: true},
 		backendHooks{
 			isZFSMountpoint: func(string) bool { return false },
 			probeReflink:    func(string, string, string) bool { return true },
@@ -252,7 +252,7 @@ func Test_Create_Reflink_Backend_Clones_Warm_Caches_And_Resets_Dirty_Files_When_
 		cfg,
 		git,
 		cli.Env,
-		createOptions{customName: "reflink-nocopy", noCopy: true, jsonOutput: true},
+		&createOptions{customName: "reflink-nocopy", noCopy: true, jsonOutput: true},
 		backendHooks{
 			isZFSMountpoint: func(string) bool { return false },
 			probeReflink:    func(string, string, string) bool { return true },
@@ -306,7 +306,7 @@ func Test_Create_Reflink_Backend_Preserves_Staged_Index_And_Untracked_When_WithC
 		cfg,
 		newTestGit(),
 		cli.Env,
-		createOptions{customName: "reflink-dirty", withChanges: true, switchOutput: true},
+		&createOptions{customName: "reflink-dirty", withChanges: true, switchOutput: true},
 		backendHooks{
 			isZFSMountpoint: func(string) bool { return false },
 			probeReflink:    func(string, string, string) bool { return true },
@@ -503,6 +503,142 @@ func Test_WriteWorktreeGitPointer_Copies_By_Value_When_Across_Mountpoints(t *tes
 	if os.SameFile(srcInfo, dstInfo) {
 		t.Error("expected dst .git to be a distinct copied file, not renamed or hard-linked")
 	}
+}
+
+func Test_Create_Reflink_Preserves_Existing_Branch_And_Probes_Custom_Path_When_Flags_Given(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+
+	// Add a gitignored warm cache in main repo.
+	cli.WriteFile(".gitignore", ".cache/\n")
+	runTestGit(t, cli.Dir, "add", ".gitignore")
+	runTestGit(t, cli.Dir, "commit", "-m", "add gitignore")
+
+	// Create existing branch t3/reflink-resume with a unique commit ahead of master.
+	runTestGit(t, cli.Dir, "checkout", "-b", "t3/reflink-resume")
+	cli.WriteFile("feature.txt", "keep-this-commit")
+	runTestGit(t, cli.Dir, "add", "feature.txt")
+	runTestGit(t, cli.Dir, "commit", "-m", "feature commit")
+
+	wantHead := strings.TrimSpace(runTestGit(t, cli.Dir, "rev-parse", "HEAD"))
+
+	runTestGit(t, cli.Dir, "checkout", testBaseBranchMain)
+
+	cli.WriteFile(".cache/warm.bin", "cached-bytes")
+
+	customParent := t.TempDir()
+	customPath := filepath.Join(customParent, "reflink-target")
+
+	var probedDir string
+
+	var stdout, stderr bytes.Buffer
+
+	cfg := DefaultConfig()
+	cfg.Base = "worktrees"
+	cfg.EffectiveCwd = cli.Dir
+
+	err := execCreateWithHooks(
+		t.Context(),
+		&stdout,
+		&stderr,
+		cfg,
+		NewGit(nil),
+		cli.Env,
+		&createOptions{
+			customBranch: "t3/reflink-resume",
+			customPath:   customPath,
+			fromBranch:   testBaseBranchMain,
+			backend:      backendReflink,
+			jsonOutput:   true,
+		},
+		backendHooks{
+			isZFSMountpoint: func(string) bool { return false },
+			probeReflink: func(_, _, targetDir string) bool {
+				probedDir = targetDir
+
+				return true
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("execCreateWithHooks failed: %v\nstderr: %s", err, stderr.String())
+	}
+
+	if !sameCanonicalPath(probedDir, customParent) {
+		t.Errorf("probeReflink called with %q, want custom path parent %q", probedDir, customParent)
+	}
+
+	gotHead := strings.TrimSpace(runTestGit(t, customPath, "rev-parse", "HEAD"))
+	if gotHead != wantHead {
+		t.Errorf("reflink reset existing branch: got HEAD %s, want %s", gotHead, wantHead)
+	}
+
+	featureData, err := os.ReadFile(filepath.Join(customPath, "feature.txt"))
+	if err != nil || string(featureData) != "keep-this-commit" {
+		t.Errorf("expected feature.txt preserved, got %q (err=%v)", string(featureData), err)
+	}
+
+	cacheData, err := os.ReadFile(filepath.Join(customPath, ".cache", "warm.bin"))
+	if err != nil || string(cacheData) != "cached-bytes" {
+		t.Errorf("expected warm cache preserved, got %q (err=%v)", string(cacheData), err)
+	}
+}
+
+func Test_Create_ZFS_Supports_Custom_Path_And_Slash_Branch_When_Flags_Given(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	customParent := t.TempDir()
+	customPath := filepath.Join(customParent, "zfs-custom-wt")
+
+	fakeBin := writeFakeZFSScript(t, cli.Dir, "tank/code/repos/app", customParent, true)
+	cli.Env["PATH"] = fakeBin + ":" + cli.Env["PATH"]
+
+	stdout, stderr, code := cli.Run(
+		"--config", "config.json",
+		"create",
+		"--backend", "zfs",
+		"--branch", "t3/zfs-branch",
+		"--path", customPath,
+		"--json",
+	)
+	if code != 0 {
+		t.Fatalf("create --backend zfs --branch --path failed (code %d):\n%s", code, stderr)
+	}
+
+	var out jsonCreateOutput
+
+	err := json.Unmarshal([]byte(stdout), &out)
+	if err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, stdout)
+	}
+
+	if out.Backend != backendZFS || out.Branch != "t3/zfs-branch" || out.Path != customPath {
+		t.Fatalf("unexpected create output: %+v", out)
+	}
+
+	gotBranch := strings.TrimSpace(runTestGit(t, customPath, "branch", "--show-current"))
+	if gotBranch != "t3/zfs-branch" {
+		t.Errorf("git branch = %q, want %q", gotBranch, "t3/zfs-branch")
+	}
+
+	_, rmStderr, rmCode := cli.Run("--config", "config.json", "remove", "--path", customPath, "--with-branch", "--force")
+	if rmCode != 0 {
+		t.Fatalf("remove --path zfs worktree failed (code %d):\n%s", rmCode, rmStderr)
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(fakeBin, "zfs.log"))
+	if err != nil {
+		t.Fatalf("read zfs.log: %v", err)
+	}
+
+	AssertContains(t, string(logBytes), "destroy -r tank/code/wt-")
+	AssertContains(t, string(logBytes), "mountpoint="+customPath)
 }
 
 // writeFakeZFSScript creates a self-contained fake `zfs` executable in a temp dir
