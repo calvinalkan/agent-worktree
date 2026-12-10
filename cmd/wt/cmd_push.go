@@ -41,13 +41,27 @@ func PushCmd(cfg Config, git *Git, env map[string]string) *Command {
 		Short: "Push worktree branch to remote",
 		Long: `Push a worktree's branch to a remote branch.
 
-If [name] is provided, pushes that worktree. Otherwise pushes the current worktree.
-The name can be the worktree name, agent ID, or numeric ID.
+If [name] is provided, pushes that worktree. Otherwise pushes the current worktree
+(works from any subdirectory inside it). The name can be the worktree name,
+agent ID, or numeric ID.
 
 Performs a fetch, rebase onto the remote branch, and push with --force-with-lease.
-After successful push, the worktree and local branch are removed unless --keep is used.
+After successful push, pre-delete hooks run and the worktree (including any
+ZFS clone/snapshot) and local branch are removed unless --keep is used.
 
-If the push is rejected (remote moved since fetch), the command fails and can be retried.`,
+Preconditions & safety:
+  • The worktree must be clean, and the remote and target branch must exist.
+  • Without --keep, refuses to run when cwd is inside the target worktree
+    (run from the main repo with <name>, or pass --keep).
+  • On rebase conflict, the rebase is aborted cleanly. If the push is rejected
+    because the remote moved since fetch, the command fails and can be retried.
+
+Examples:
+  wt push --dry-run                       # Preview fetch, rebase, and push steps
+  wt push swift-fox                       # Push to origin/<base_branch> and clean up
+  wt push --onto upstream/main --keep     # Push to custom remote/branch, keep worktree
+
+See also: wt merge, wt remove, wt ls`,
 		Exec: func(ctx context.Context, _ io.Reader, _, stderr io.Writer, args []string) error {
 			return execPush(ctx, stderr, cfg, git, env, flags, args)
 		},

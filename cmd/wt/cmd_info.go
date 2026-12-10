@@ -29,20 +29,26 @@ func InfoCmd(cfg Config, git *Git, env map[string]string) *Command {
 		Short: "Show worktree info",
 		Long: `Display information about a worktree.
 
-Without arguments, shows info for the current worktree (must be inside a
-wt-managed worktree created by 'wt create').
+Without arguments, shows info for the current worktree (works from the worktree
+root or any subdirectory inside a wt-managed worktree created by 'wt create').
 
 With an identifier argument, looks up any worktree by:
   • name      - the worktree directory/branch name
-  • agent_id  - the generated identifier (e.g., swift-fox)  
+  • agent_id  - the generated identifier (e.g., swift-fox)
   • id        - the numeric ID (e.g., 3)
+
+JSON output (--json):
+  {"name", "agent_id", "id", "path", "base_branch", "backend", "created"}
 
 Examples:
   wt info                     # Current worktree
   wt info swift-fox           # Lookup by name or agent_id
   wt info 3                   # Lookup by numeric ID
   wt info --field id          # Get worktree ID for port allocation
-  wt info foo --field path    # Get path for a specific worktree`,
+  wt info foo --field path    # Get path for a specific worktree
+  wt info --json              # Machine-readable JSON on stdout
+
+See also: wt ls, wt merge, wt remove`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []string) error {
 			return execInfo(ctx, stdin, stdout, stderr, cfg, git, env, flags, args)
 		},

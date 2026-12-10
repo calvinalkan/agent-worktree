@@ -1022,3 +1022,72 @@ func Test_Run_Create_Fails_When_From_Branch_Does_Not_Exist(t *testing.T) {
 
 	AssertContains(t, stderr, "error:")
 }
+
+func Test_Help_Output_Is_Discoverable_When_Inspecting_Global_And_Subcommands(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+
+	globalFlagOut, _, code := c.Run("--help")
+	if code != 0 {
+		t.Fatalf("wt --help exit code = %d, want 0", code)
+	}
+
+	globalCmdOut, _, code := c.Run("help")
+	if code != 0 {
+		t.Fatalf("wt help exit code = %d, want 0", code)
+	}
+
+	if globalFlagOut != globalCmdOut {
+		t.Errorf("expected 'wt help' and 'wt --help' output to match")
+	}
+
+	for _, required := range []string{
+		"Workflow:",
+		"Conventions:",
+		"Config & Hooks:",
+		`"copy"`,
+		`"backend"`,
+		"WT_REPO_ROOT",
+		"help [command]",
+	} {
+		AssertContains(t, globalFlagOut, required)
+	}
+
+	subcommands := []string{"create", "ls", "info", "remove", "merge", "push", "init"}
+	for _, sub := range subcommands {
+		flagHelp, _, flagCode := c.Run(sub, "--help")
+		if flagCode != 0 {
+			t.Fatalf("wt %s --help exit code = %d, want 0", sub, flagCode)
+		}
+
+		cmdHelp, _, cmdCode := c.Run("help", sub)
+		if cmdCode != 0 {
+			t.Fatalf("wt help %s exit code = %d, want 0", sub, cmdCode)
+		}
+
+		if flagHelp != cmdHelp {
+			t.Errorf("expected 'wt help %s' and 'wt %s --help' to match", sub, sub)
+		}
+
+		AssertContains(t, flagHelp, "Examples:")
+		AssertContains(t, flagHelp, "See also:")
+	}
+
+	for _, jsonCmd := range []string{"create", "ls", "info"} {
+		out, _, outCode := c.Run(jsonCmd, "--help")
+		if outCode != 0 {
+			t.Fatalf("wt %s --help exit code = %d, want 0", jsonCmd, outCode)
+		}
+
+		AssertContains(t, out, "JSON output (--json)")
+		AssertContains(t, out, `"backend"`)
+	}
+
+	_, unknownErr, unknownCode := c.Run("help", "nonexistent-cmd")
+	if unknownCode != 1 {
+		t.Errorf("expected exit code 1 for unknown help topic, got %d", unknownCode)
+	}
+
+	AssertContains(t, unknownErr, "unknown command: nonexistent-cmd")
+}

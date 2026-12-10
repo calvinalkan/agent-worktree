@@ -42,14 +42,30 @@ func MergeCmd(cfg Config, git *Git, env map[string]string) *Command {
 		Short: "Merge worktree branch into base branch",
 		Long: `Merge a worktree's branch into its base branch (or --into target).
 
-If [name] is provided, merges that worktree. Otherwise merges the current worktree.
-The name can be the worktree name, agent ID, or numeric ID.
+If [name] is provided, merges that worktree. Otherwise merges the current worktree
+(works from any subdirectory inside it). The name can be the worktree name,
+agent ID, or numeric ID.
 
 Performs a rebase onto the target branch followed by a fast-forward merge.
-After successful merge, the worktree and branch are removed unless --keep is used.
+After successful merge, pre-delete hooks run and the worktree (including any
+ZFS clone/snapshot) and branch are removed unless --keep is used.
 
-If multiple merges to the same target happen concurrently, the command
-waits up to 30 seconds for the repository merge lock.`,
+Preconditions & safety:
+  • Both the worktree and any checkout of the target branch must be clean.
+  • Without --keep, refuses to run when cwd is inside the target worktree
+    (run from the main repo with <name>, or pass --keep).
+  • On rebase conflict, the rebase is aborted cleanly and resolution steps
+    are printed to stderr.
+  • Requires write access to the shared .git directory (fails fast on EROFS
+    inside a worktree-scoped sandbox). Concurrent merges wait up to 30s for
+    the repository merge lock.
+
+Examples:
+  wt merge --dry-run                # Preview checks and steps without mutating
+  wt merge swift-fox                # Merge and clean up from main repo
+  wt merge --into develop --keep    # Merge into custom branch, keep worktree
+
+See also: wt push, wt remove, wt ls`,
 		Exec: func(ctx context.Context, _ io.Reader, _, stderr io.Writer, args []string) error {
 			return execMerge(ctx, stderr, cfg, git, env, flags, args)
 		},

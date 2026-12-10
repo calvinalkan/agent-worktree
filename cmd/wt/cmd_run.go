@@ -104,6 +104,10 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 	// Dispatch to command
 	cmdName := commandAndArgs[0]
 
+	if cmdName == "help" {
+		return runHelpCommand(stdout, stderr, commands, commandMap, commandAndArgs[1:])
+	}
+
 	cmd, ok := commandMap[cmdName]
 	if !ok {
 		fprintErrorMsg(stderr, "unknown command: %s", cmdName)
@@ -197,6 +201,32 @@ func printGlobalOptions(output io.Writer) {
 	fprintln(output, "Run 'wt --help' for a list of commands.")
 }
 
+func runHelpCommand(
+	stdout, stderr io.Writer,
+	commands []*Command,
+	commandMap map[string]*Command,
+	args []string,
+) int {
+	if len(args) == 0 {
+		printUsage(stdout, commands)
+
+		return 0
+	}
+
+	target, ok := commandMap[args[0]]
+	if !ok {
+		fprintErrorMsg(stderr, "unknown command: %s", args[0])
+		fprintln(stderr)
+		printUsage(stderr, commands)
+
+		return 1
+	}
+
+	target.PrintHelp(stdout)
+
+	return 0
+}
+
 func printUsage(output io.Writer, commands []*Command) {
 	fprintln(output, "wt - git worktree manager for agentic coding workflows")
 	fprintln(output)
@@ -211,6 +241,30 @@ func printUsage(output io.Writer, commands []*Command) {
 		fprintln(output, cmd.HelpLine())
 	}
 
+	fprintf(output, "  %-26s %s\n", "help [command]", "Show help for wt or a command")
+	fprintln(output)
+	fprintln(output, "Workflow:")
+	fprintln(output, "  wt create --json                 Create isolated worktree + branch (parse path/id)")
+	fprintln(output, "  wt ls --json                     List managed worktrees for the current repo")
+	fprintln(output, "  wt merge <name>                  Rebase onto base branch, fast-forward, and clean up")
+	fprintln(output, "  wt remove <name> --with-branch   Delete worktree and branch without merging")
+	fprintln(output)
+	fprintln(output, "Conventions:")
+	fprintln(output, "  • Identifiers: <name>, <agent_id>, or numeric <id> work in info/remove/merge/push")
+	fprintln(output, "    (omit identifier in info/merge/push to target the current worktree).")
+	fprintln(output, "  • Streams: structured output (--json, --field, --switch) writes to stdout;")
+	fprintln(output, "    status messages, warnings, and hook output write to stderr.")
+	fprintln(output, "  • Safety: remove, merge, and push (without --keep) refuse to delete the worktree")
+	fprintln(output, "    containing cwd (run from main repo with <name>, or pass --keep). Lifecycle")
+	fprintln(output, "    commands require write access to the shared .git directory.")
+	fprintln(output)
+	fprintln(output, "Config & Hooks:")
+	fprintln(output, "  • Config precedence: --config > <repo>/.wt/config.json >")
+	fprintln(output, "    $XDG_CONFIG_HOME/wt/config.json (or ~/.config/wt/config.json) > defaults.")
+	fprintln(output, `  • Config keys: {"base": "~/code/worktrees", "backend": "auto", "copy": []}.`)
+	fprintln(output, "  • Hooks: executable <repo>/.wt/hooks/post-create (non-zero rolls back) and")
+	fprintln(output, "    pre-delete (non-zero aborts), run with PWD=$WT_PATH and env WT_ID,")
+	fprintln(output, "    WT_AGENT_ID, WT_NAME, WT_PATH, WT_BASE_BRANCH, WT_REPO_ROOT.")
 	fprintln(output)
 	fprintln(output, "Run 'wt <command> --help' for more information on a command.")
 }

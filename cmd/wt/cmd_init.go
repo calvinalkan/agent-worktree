@@ -35,7 +35,15 @@ This enables:
   wt create --switch       Create worktree and cd into it
   wt create -s             Short form of --switch
 
-Supported shells: bash`,
+The bash wrapper is safe under 'set -e' and keeps hook stderr separate from
+stdout so 'wt create -s' changes directory reliably.
+
+Supported shells: bash
+
+Examples:
+  eval "$(wt init bash)"   # Enable in current shell
+
+See also: wt create, wt info`,
 		Exec: func(_ context.Context, _ io.Reader, stdout, _ io.Writer, args []string) error {
 			return execInit(stdout, args)
 		},

@@ -74,8 +74,27 @@ Backends (--backend or "backend" in config.json, default "auto"):
   • zfs      - O(1) ZFS dataset snapshot + clone attached as a linked git worktree
   • git      - standard git worktree add (+ configured "copy" paths)
 
+Config (.wt/config.json or ~/.config/wt/config.json):
+  • base     - root directory for worktrees (default: "~/code/worktrees")
+  • backend  - default backend: auto, git, reflink, or zfs
+  • copy     - repo-relative paths copied into new worktrees (e.g. [".env", "node_modules"])
+
 Metadata is written to .wt/worktree.json inside the new worktree.
-If .wt/hooks/post-create exists and is executable, it runs after creation.`,
+If .wt/hooks/post-create exists and is executable, it runs in WT_PATH with
+WT_ID, WT_AGENT_ID, WT_NAME, WT_PATH, WT_BASE_BRANCH, and WT_REPO_ROOT.
+Hook output goes to stderr so --json/--switch stdout stays clean; a non-zero
+exit rolls back the worktree and branch. --json and --switch are mutually exclusive.
+
+JSON output (--json):
+  {"name", "agent_id", "id", "path", "branch", "from", "backend"}
+
+Examples:
+  wt create --json                                   # Create and parse path/id
+  wt create --name feat-auth --from-branch main      # Custom name + base branch
+  wt create --with-changes --backend reflink         # Carry uncommitted changes
+  wt create --no-copy -s                             # Skip warm caches, print path
+
+See also: wt ls, wt info, wt merge, wt remove`,
 		Exec: func(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, _ []string) error {
 			opts := createOptions{}
 			opts.customName, _ = flags.GetString("name")

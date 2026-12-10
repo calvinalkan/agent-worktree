@@ -24,8 +24,17 @@ func LsCmd(cfg Config, git *Git, env map[string]string) *Command {
 
 Only shows worktrees that have .wt/worktree.json metadata (created by wt).
 Output columns: NAME, PATH, CREATED (relative age).
+Works from both the main repository and any linked worktree.
 
-Use --json for machine-readable output suitable for scripting.`,
+Use --json for machine-readable output suitable for scripting.
+JSON output (--json) returns an array of objects with keys:
+  {"name", "agent_id", "id", "path", "base_branch", "backend", "created"}
+
+Examples:
+  wt ls                         # Human-readable table
+  wt ls --json                  # JSON array ([] when none exist)
+
+See also: wt create, wt info, wt remove`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, _ []string) error {
 			return execList(ctx, stdin, stdout, stderr, cfg, git, env, flags)
 		},

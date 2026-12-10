@@ -45,7 +45,7 @@ func (c *Command) Name() string {
 // HelpLine returns the short help line for the main usage display.
 // Aliases are shown only in command-specific help, not in global listing.
 func (c *Command) HelpLine() string {
-	return fmt.Sprintf("  %-22s %s", c.Usage, c.Short)
+	return fmt.Sprintf("  %-26s %s", c.Usage, c.Short)
 }
 
 // PrintHelp prints the full help output for "wt <cmd> --help".

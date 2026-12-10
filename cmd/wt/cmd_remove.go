@@ -34,15 +34,27 @@ func RemoveCmd(cfg Config, git *Git, env map[string]string) *Command {
 		Aliases: []string{"rm"},
 		Long: `Remove a worktree by name, agent ID, or numeric ID.
 
-Removes the worktree directory and git worktree metadata. If the worktree
-has uncommitted changes, use --force to proceed.
+Removes the worktree directory and git worktree metadata (destroying its
+ZFS clone dataset and backing snapshot when created with the zfs backend).
+If the worktree has uncommitted changes, use --force to proceed.
+
+Refuses to delete a worktree when the current process directory is inside it;
+run from the main repository or another directory instead.
 
 In an interactive terminal, you will be prompted about branch deletion.
 In non-interactive mode (scripts/pipes), the branch is kept unless
 --with-branch is specified.
 
-If .wt/hooks/pre-delete exists and is executable, it runs before deletion
-and can abort the operation by exiting non-zero.`,
+If .wt/hooks/pre-delete exists and is executable, it runs in WT_PATH with
+WT_ID, WT_AGENT_ID, WT_NAME, WT_PATH, WT_BASE_BRANCH, and WT_REPO_ROOT
+before deletion and can abort the operation by exiting non-zero.
+
+Examples:
+  wt remove swift-fox --with-branch          # Remove clean worktree + branch
+  wt remove 3 --force --with-branch          # Force-remove dirty worktree by ID
+  wt rm feat-auth                            # Remove worktree, keep branch
+
+See also: wt ls, wt merge, wt push`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []string) error {
 			return execRemove(ctx, stdin, stdout, stderr, cfg, git, env, flags, args)
 		},
