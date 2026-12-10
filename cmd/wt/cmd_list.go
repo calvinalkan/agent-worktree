@@ -3,19 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/calvinalkan/agent-task/pkg/fs"
 	flag "github.com/spf13/pflag"
 )
 
 // LsCmd returns the ls command.
-func LsCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
+func LsCmd(cfg Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("ls", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
@@ -31,76 +27,37 @@ Output columns: NAME, PATH, CREATED (relative age).
 
 Use --json for machine-readable output suitable for scripting.`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, _ []string) error {
-			return execList(ctx, stdin, stdout, stderr, cfg, fsys, git, env, flags)
+			return execList(ctx, stdin, stdout, stderr, cfg, git, env, flags)
 		},
 	}
 }
 
-func execList(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, cfg Config, fsys fs.FS, git *Git, env map[string]string, flags *flag.FlagSet) error {
+func execList(
+	ctx context.Context,
+	_ io.Reader,
+	stdout, stderr io.Writer,
+	cfg Config,
+	git *Git,
+	env map[string]string,
+	flags *flag.FlagSet,
+) error {
 	jsonOutput, _ := flags.GetBool("json")
 
-	// Get main repo root (works from inside worktrees too)
-	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
+	repo, err := openRepoContext(ctx, cfg, git, env)
 	if err != nil {
 		return err
 	}
 
-	// Find worktrees
-	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
-
-	worktrees, err := findWorktreesWithPaths(fsys, baseDir)
+	worktrees, err := findWorktreesWithPaths(repo.baseDir)
 	if err != nil {
 		return fmt.Errorf("scanning worktrees: %w", err)
 	}
 
-	// Output
 	if jsonOutput {
 		return outputListJSON(stdout, worktrees)
 	}
 
 	return outputListTable(stdout, stderr, worktrees)
-}
-
-// WorktreeWithPath combines WorktreeInfo with its filesystem path.
-type WorktreeWithPath struct {
-	WorktreeInfo
-
-	Path string `json:"path"`
-}
-
-// findWorktreesWithPaths scans baseDir for wt-managed worktrees and returns them with paths.
-func findWorktreesWithPaths(fsys fs.FS, baseDir string) ([]WorktreeWithPath, error) {
-	entries, err := fsys.ReadDir(baseDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-
-		return nil, fmt.Errorf("reading directory: %w", err)
-	}
-
-	result := make([]WorktreeWithPath, 0, len(entries))
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		wtPath := filepath.Join(baseDir, entry.Name())
-
-		info, readErr := readWorktreeInfo(fsys, wtPath)
-		if readErr != nil {
-			// Not a wt-managed worktree, skip
-			continue
-		}
-
-		result = append(result, WorktreeWithPath{
-			WorktreeInfo: info,
-			Path:         wtPath,
-		})
-	}
-
-	return result, nil
 }
 
 func outputListTable(stdout, stderr io.Writer, worktrees []WorktreeWithPath) error {
@@ -110,7 +67,6 @@ func outputListTable(stdout, stderr io.Writer, worktrees []WorktreeWithPath) err
 		return nil
 	}
 
-	// Header
 	fprintf(stdout, "%-15s %-50s %s\n", "NAME", "PATH", "CREATED")
 
 	for _, wt := range worktrees {
@@ -158,6 +114,7 @@ type jsonWorktree struct {
 	ID         int       `json:"id"`
 	Path       string    `json:"path"`
 	BaseBranch string    `json:"base_branch"`
+	Backend    string    `json:"backend"`
 	Created    time.Time `json:"created"`
 }
 
@@ -171,6 +128,7 @@ func outputListJSON(output io.Writer, worktrees []WorktreeWithPath) error {
 			ID:         wt.ID,
 			Path:       wt.Path,
 			BaseBranch: wt.BaseBranch,
+			Backend:    effectiveWorktreeBackend(wt.Backend),
 			Created:    wt.Created,
 		}
 	}

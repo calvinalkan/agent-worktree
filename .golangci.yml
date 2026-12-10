@@ -146,6 +146,7 @@ linters:
     gosec:
       excludes:
         - G304 # file inclusion via variable - we use paths from ReadDir
+        - G703 # path traversal via taint analysis - paths resolve from git rev-parse and config
     forbidigo:
       forbid:
         - pattern: '^time\.Sleep$'
@@ -156,31 +157,6 @@ linters:
           msg: "os.LookupEnv bypasses env abstraction - use the env map passed to Run() instead."
         - pattern: '^os\.ExpandEnv$'
           msg: "os.ExpandEnv bypasses env abstraction - use the env map passed to Run() instead."
-        # Filesystem operations - use fs.FS abstraction instead
-        - pattern: '^os\.Open$'
-          msg: "os.Open bypasses fs abstraction - use fsys.Open() instead."
-        - pattern: '^os\.Create$'
-          msg: "os.Create bypasses fs abstraction - use fsys.Create() instead."
-        - pattern: '^os\.OpenFile$'
-          msg: "os.OpenFile bypasses fs abstraction - use fsys.OpenFile() instead."
-        - pattern: '^os\.ReadFile$'
-          msg: "os.ReadFile bypasses fs abstraction - use fsys.ReadFile() instead."
-        - pattern: '^os\.ReadDir$'
-          msg: "os.ReadDir bypasses fs abstraction - use fsys.ReadDir() instead."
-        - pattern: '^os\.MkdirAll$'
-          msg: "os.MkdirAll bypasses fs abstraction - use fsys.MkdirAll() instead."
-        - pattern: '^os\.Mkdir$'
-          msg: "os.Mkdir bypasses fs abstraction - use fsys.MkdirAll() instead."
-        - pattern: '^os\.Stat$'
-          msg: "os.Stat bypasses fs abstraction - use fsys.Stat() instead."
-        - pattern: '^os\.Remove$'
-          msg: "os.Remove bypasses fs abstraction - use fsys.Remove() instead."
-        - pattern: '^os\.RemoveAll$'
-          msg: "os.RemoveAll bypasses fs abstraction - use fsys.RemoveAll() instead."
-        - pattern: '^os\.Rename$'
-          msg: "os.Rename bypasses fs abstraction - use fsys.Rename() instead."
-        - pattern: '^os\.WriteFile$'
-          msg: "os.WriteFile bypasses fs abstraction - use fsys.WriteFile() instead."
   exclusions:
     rules:
       - path: _test\.go
@@ -189,11 +165,6 @@ linters:
       # Allow time.Sleep in tests
       - path: _test\.go
         text: "time\\.Sleep"
-        linters:
-          - forbidigo
-      # Allow direct filesystem access in tests
-      - path: _test\.go
-        text: "os\\.(Open|Create|OpenFile|ReadFile|ReadDir|MkdirAll|Mkdir|Stat|Remove|RemoveAll|Rename|WriteFile)"
         linters:
           - forbidigo
       # Allow env access in tests
@@ -219,6 +190,14 @@ linters:
           - gosec
       - path: hooks\.go
         text: "G204:" # hooks execute user-provided scripts by design
+        linters:
+          - gosec
+      - path: git\.go
+        text: "G204:" # git wrapper executes git CLI with caller arguments by design
+        linters:
+          - gosec
+      - path: backend\.go
+        text: "G204:" # backend executes zfs/sudo CLI with validated dataset arguments by design
         linters:
           - gosec
 

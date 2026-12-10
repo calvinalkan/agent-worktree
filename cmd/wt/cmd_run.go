@@ -8,12 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	flag "github.com/spf13/pflag"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 // Run is the main entry point. Returns exit code.
@@ -54,9 +53,6 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Create filesystem abstraction
-	fsys := fs.NewReal()
-
 	// Create git with explicit environment for isolation
 	envSlice := make([]string, 0, len(env))
 	for k, v := range env {
@@ -66,7 +62,7 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 	git := NewGit(envSlice)
 
 	// Load config (handles --cwd resolution internally)
-	cfg, err := LoadConfig(ctx, fsys, git, LoadConfigInput{
+	cfg, err := LoadConfig(ctx, git, LoadConfigInput{
 		WorkDirOverride: *flagCwd,
 		ConfigPath:      *flagConfig,
 		Env:             env,
@@ -79,12 +75,12 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 
 	// Create all commands
 	commands := []*Command{
-		CreateCmd(cfg, fsys, git, env),
-		LsCmd(cfg, fsys, git, env),
-		InfoCmd(cfg, fsys, git, env),
-		RemoveCmd(cfg, fsys, git, env),
-		MergeCmd(cfg, fsys, git, env),
-		PushCmd(cfg, fsys, git, env),
+		CreateCmd(cfg, git, env),
+		LsCmd(cfg, git, env),
+		InfoCmd(cfg, git, env),
+		RemoveCmd(cfg, git, env),
+		MergeCmd(cfg, git, env),
+		PushCmd(cfg, git, env),
 		InitCmd(),
 	}
 
@@ -221,7 +217,9 @@ func printUsage(output io.Writer, commands []*Command) {
 
 // Config holds the application configuration.
 type Config struct {
-	Base string `json:"base"`
+	Base    string   `json:"base"`
+	Backend string   `json:"backend,omitempty"`
+	Copy    []string `json:"copy,omitempty"`
 
 	// Resolved paths (computed, not serialized)
 	EffectiveCwd string `json:"-"` // Absolute working directory (from -C flag or os.Getwd)
@@ -230,7 +228,8 @@ type Config struct {
 // DefaultConfig returns the default configuration.
 func DefaultConfig() Config {
 	return Config{
-		Base: "~/code/worktrees",
+		Base:    "~/code/worktrees",
+		Backend: backendAuto,
 	}
 }
 
@@ -248,7 +247,7 @@ type LoadConfigInput struct {
 // 4. Built-in defaults
 //
 // Project and user configs are merged, with project taking precedence.
-func LoadConfig(ctx context.Context, fsys fs.FS, git *Git, input LoadConfigInput) (Config, error) {
+func LoadConfig(ctx context.Context, git *Git, input LoadConfigInput) (Config, error) {
 	// Resolve effective working directory
 	workDir := input.WorkDirOverride
 	if workDir == "" {
@@ -277,7 +276,7 @@ func LoadConfig(ctx context.Context, fsys fs.FS, git *Git, input LoadConfigInput
 			configPath = filepath.Join(workDir, configPath)
 		}
 
-		cfg, err := loadConfigFile(fsys, configPath)
+		cfg, err := loadConfigFile(configPath)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				cfg = DefaultConfig()
@@ -301,7 +300,7 @@ func LoadConfig(ctx context.Context, fsys fs.FS, git *Git, input LoadConfigInput
 	// Load user config (lowest precedence after defaults)
 	userConfigPath := getUserConfigPath(input.Env)
 	if userConfigPath != "" {
-		userCfg, loadErr := loadConfigFile(fsys, userConfigPath)
+		userCfg, loadErr := loadConfigFile(userConfigPath)
 		if loadErr == nil {
 			cfg = mergeConfigs(cfg, userCfg)
 		} else if !errors.Is(loadErr, os.ErrNotExist) {
@@ -315,7 +314,7 @@ func LoadConfig(ctx context.Context, fsys fs.FS, git *Git, input LoadConfigInput
 	if err == nil {
 		projectConfigPath := filepath.Join(repoRoot, ".wt", "config.json")
 
-		projectCfg, loadErr := loadConfigFile(fsys, projectConfigPath)
+		projectCfg, loadErr := loadConfigFile(projectConfigPath)
 		if loadErr == nil {
 			cfg = mergeConfigs(cfg, projectCfg)
 		} else if !errors.Is(loadErr, os.ErrNotExist) {
@@ -330,8 +329,8 @@ func LoadConfig(ctx context.Context, fsys fs.FS, git *Git, input LoadConfigInput
 }
 
 // loadConfigFile loads and parses a config file.
-func loadConfigFile(fsys fs.FS, path string) (Config, error) {
-	data, err := fsys.ReadFile(path)
+func loadConfigFile(path string) (Config, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("reading config %s: %w", path, err)
 	}
@@ -341,6 +340,11 @@ func loadConfigFile(fsys fs.FS, path string) (Config, error) {
 	err = json.Unmarshal(data, &cfg)
 	if err != nil {
 		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
+	}
+
+	err = validateBackendMode(cfg.Backend)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 
 	return cfg, nil
@@ -355,13 +359,27 @@ func mergeConfigs(base, override Config) Config {
 		result.Base = override.Base
 	}
 
+	if override.Backend != "" {
+		result.Backend = override.Backend
+	}
+
+	if override.Copy != nil {
+		result.Copy = slices.Clone(override.Copy)
+	}
+
 	return result
 }
 
 // applyConfigDefaults fills in missing fields with default values.
 func applyConfigDefaults(cfg Config) Config {
+	defaults := DefaultConfig()
+
 	if cfg.Base == "" {
-		cfg.Base = DefaultConfig().Base
+		cfg.Base = defaults.Base
+	}
+
+	if cfg.Backend == "" {
+		cfg.Backend = defaults.Backend
 	}
 
 	return cfg
@@ -427,172 +445,4 @@ var isTerminal = func() bool {
 // IsTerminal returns true if stdin is a terminal.
 func IsTerminal() bool {
 	return isTerminal()
-}
-
-// getRepoName extracts the repository name from the root path.
-// Returns the last path component (directory name).
-func getRepoName(repoRoot string) string {
-	return filepath.Base(repoRoot)
-}
-
-// resolveWorktreePath computes the full path for a new worktree.
-//
-// If base is absolute (starts with / or ~):
-//
-//	<base>/<repo-name>/<worktree-name>
-//
-// If base is relative:
-//
-//	<main-repo-root>/<base>/<worktree-name>
-//
-// Examples:
-//
-//	base=~/code/worktrees, repo=myapp, name=swift-fox
-//	  => /home/user/code/worktrees/myapp/swift-fox
-//
-//	base=../worktrees, main-repo=/code/myapp, name=swift-fox
-//	  => /code/worktrees/swift-fox
-func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string, env map[string]string) string {
-	base := ExpandPath(cfg.Base, env)
-
-	if IsAbsolutePath(cfg.Base) {
-		// Absolute: include repo name in path
-		repoName := getRepoName(mainRepoRoot)
-
-		return filepath.Join(base, repoName, worktreeName)
-	}
-
-	// Relative: resolve from main repo root, no repo name.
-	// This ensures consistency when creating from inside worktrees.
-	return filepath.Join(mainRepoRoot, base, worktreeName)
-}
-
-// resolveWorktreeBaseDir returns the directory containing worktrees for a repo.
-// Used by list/delete to find existing worktrees.
-func resolveWorktreeBaseDir(cfg Config, mainRepoRoot string, env map[string]string) string {
-	base := ExpandPath(cfg.Base, env)
-
-	if IsAbsolutePath(cfg.Base) {
-		repoName := getRepoName(mainRepoRoot)
-
-		return filepath.Join(base, repoName)
-	}
-
-	// For relative paths, resolve relative to main repo root (not cwd).
-	// This ensures worktrees created from inside other worktrees use
-	// the same base directory as the main repo.
-	return filepath.Join(mainRepoRoot, base)
-}
-
-// WorktreeInfo holds metadata for a wt-managed worktree.
-// Stored in .wt/worktree.json within each worktree.
-type WorktreeInfo struct {
-	Name       string    `json:"name"`
-	AgentID    string    `json:"agent_id"`
-	ID         int       `json:"id"`
-	BaseBranch string    `json:"base_branch"`
-	Created    time.Time `json:"created"`
-}
-
-// writeWorktreeInfo writes metadata to .wt/worktree.json in the worktree.
-func writeWorktreeInfo(fsys fs.FS, wtPath string, info *WorktreeInfo) error {
-	wtDir := filepath.Join(wtPath, ".wt")
-
-	mkdirErr := fsys.MkdirAll(wtDir, 0o750)
-	if mkdirErr != nil {
-		return fmt.Errorf("creating .wt directory: %w", mkdirErr)
-	}
-
-	data, marshalErr := json.MarshalIndent(info, "", "  ")
-	if marshalErr != nil {
-		return fmt.Errorf("marshaling worktree info: %w", marshalErr)
-	}
-
-	infoPath := filepath.Join(wtDir, "worktree.json")
-
-	file, createErr := fsys.Create(infoPath)
-	if createErr != nil {
-		return fmt.Errorf("creating worktree.json: %w", createErr)
-	}
-
-	_, writeErr := file.Write(data)
-	if writeErr != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("writing worktree.json: %w", writeErr)
-	}
-
-	syncErr := file.Sync()
-	if syncErr != nil {
-		_ = file.Close()
-
-		return fmt.Errorf("syncing worktree.json: %w", syncErr)
-	}
-
-	closeErr := file.Close()
-	if closeErr != nil {
-		return fmt.Errorf("closing worktree.json: %w", closeErr)
-	}
-
-	return nil
-}
-
-// ErrNotWtWorktree indicates the directory is not a wt-managed worktree.
-var ErrNotWtWorktree = errors.New("not a wt-managed worktree (run from a worktree created with 'wt create')")
-
-// readWorktreeInfo reads metadata from .wt/worktree.json in the worktree.
-// Returns ErrNotWtWorktree if the file doesn't exist.
-func readWorktreeInfo(fsys fs.FS, wtPath string) (WorktreeInfo, error) {
-	infoPath := filepath.Join(wtPath, ".wt", "worktree.json")
-
-	data, readErr := fsys.ReadFile(infoPath)
-	if readErr != nil {
-		if errors.Is(readErr, os.ErrNotExist) {
-			return WorktreeInfo{}, ErrNotWtWorktree
-		}
-
-		return WorktreeInfo{}, fmt.Errorf("reading worktree.json: %w", readErr)
-	}
-
-	var info WorktreeInfo
-
-	unmarshalErr := json.Unmarshal(data, &info)
-	if unmarshalErr != nil {
-		return WorktreeInfo{}, fmt.Errorf("parsing worktree.json: %w", unmarshalErr)
-	}
-
-	return info, nil
-}
-
-// findWorktrees scans the given directory for wt-managed worktrees.
-// searchDir should be the directory containing worktree subdirectories.
-// Returns worktrees that have .wt/worktree.json files.
-func findWorktrees(fsys fs.FS, searchDir string) ([]WorktreeInfo, error) {
-	entries, readDirErr := fsys.ReadDir(searchDir)
-	if readDirErr != nil {
-		if errors.Is(readDirErr, os.ErrNotExist) {
-			return nil, nil // No worktrees yet
-		}
-
-		return nil, fmt.Errorf("reading worktree directory: %w", readDirErr)
-	}
-
-	worktrees := make([]WorktreeInfo, 0, len(entries))
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-
-		wtPath := filepath.Join(searchDir, entry.Name())
-
-		info, readInfoErr := readWorktreeInfo(fsys, wtPath)
-		if readInfoErr != nil {
-			continue // Skip non-wt directories
-		}
-
-		worktrees = append(worktrees, info)
-	}
-
-	return worktrees, nil
 }

@@ -21,135 +21,6 @@ var gitEnvVarsToFilter = []string{
 	"GIT_QUARANTINE_PATH",
 }
 
-// filterTestGitEnv removes git-specific variables that could interfere with test operations.
-func filterTestGitEnv(env []string) []string {
-	result := make([]string, 0, len(env))
-
-	for _, envVar := range env {
-		skip := false
-
-		for _, gitVar := range gitEnvVarsToFilter {
-			if strings.HasPrefix(envVar, gitVar+"=") {
-				skip = true
-
-				break
-			}
-		}
-
-		if !skip {
-			result = append(result, envVar)
-		}
-	}
-
-	return result
-}
-
-// newTestGit creates a Git instance with filtered environment for test isolation.
-// Filters out git-specific env vars so tests don't inherit GIT_INDEX_FILE etc.
-// from parent processes (e.g., pre-commit hooks).
-func newTestGit() *Git {
-	return NewGit(filterTestGitEnv(os.Environ()))
-}
-
-// testGitCmd creates a git command with filtered environment for test helpers.
-// Used by initRealGitRepo and other test setup that runs raw git commands.
-func testGitCmd(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
-	cmd.Env = filterTestGitEnv(os.Environ())
-
-	return cmd
-}
-
-// testGitCmdInDir creates a git command with filtered environment and working directory.
-// Uses cmd.Dir instead of -C flag so child processes inherit the correct CWD.
-func testGitCmdInDir(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = filterTestGitEnv(os.Environ())
-
-	return cmd
-}
-
-// writeTestFile writes content to a file for testing purposes.
-func writeTestFile(t *testing.T, path, content string) {
-	t.Helper()
-
-	err := os.WriteFile(path, []byte(content), 0o600)
-	if err != nil {
-		t.Fatalf("failed to write file: %v", err)
-	}
-}
-
-// statTestPath checks if a path exists for testing purposes.
-func statTestPath(path string) bool {
-	_, err := os.Stat(path)
-
-	return err == nil
-}
-
-// initRealGitRepo creates a real git repository in the given directory.
-// Returns the repo path.
-func initRealGitRepo(t *testing.T, dir string) string {
-	t.Helper()
-
-	// Initialize git repo with main as initial branch
-	cmd := testGitCmd("init", "--initial-branch=master")
-	cmd.Dir = dir
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git init failed: %v\n%s", err, out)
-	}
-
-	// Configure git user for commits
-	cmd = testGitCmd("config", "user.email", "test@test.com")
-	cmd.Dir = dir
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git config email failed: %v\n%s", err, out)
-	}
-
-	cmd = testGitCmd("config", "user.name", "Test User")
-	cmd.Dir = dir
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git config name failed: %v\n%s", err, out)
-	}
-
-	// Disable commit signing for tests
-	cmd = testGitCmd("config", "commit.gpgsign", "false")
-	cmd.Dir = dir
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git config gpgsign failed: %v\n%s", err, out)
-	}
-
-	// Create a file and commit it
-	testFile := filepath.Join(dir, "README.md")
-	writeTestFile(t, testFile, "# Test\n")
-
-	cmd = testGitCmd("add", ".")
-	cmd.Dir = dir
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git add failed: %v\n%s", err, out)
-	}
-
-	cmd = testGitCmd("commit", "-m", "initial commit")
-	cmd.Dir = dir
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git commit failed: %v\n%s", err, out)
-	}
-
-	return dir
-}
-
 func Test_gitRepoRoot_Returns_Root_When_In_Repo(t *testing.T) {
 	t.Parallel()
 
@@ -716,4 +587,133 @@ func Test_gitWorktreeList_Includes_Worktree_Path(t *testing.T) {
 	if !found {
 		t.Errorf("worktree path %q not found in list: %v", wtPath, paths)
 	}
+}
+
+// filterTestGitEnv removes git-specific variables that could interfere with test operations.
+func filterTestGitEnv(env []string) []string {
+	result := make([]string, 0, len(env))
+
+	for _, envVar := range env {
+		skip := false
+
+		for _, gitVar := range gitEnvVarsToFilter {
+			if strings.HasPrefix(envVar, gitVar+"=") {
+				skip = true
+
+				break
+			}
+		}
+
+		if !skip {
+			result = append(result, envVar)
+		}
+	}
+
+	return result
+}
+
+// newTestGit creates a Git instance with filtered environment for test isolation.
+// Filters out git-specific env vars so tests don't inherit GIT_INDEX_FILE etc.
+// from parent processes (e.g., pre-commit hooks).
+func newTestGit() *Git {
+	return NewGit(filterTestGitEnv(os.Environ()))
+}
+
+// testGitCmd creates a git command with filtered environment for test helpers.
+// Used by initRealGitRepo and other test setup that runs raw git commands.
+func testGitCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Env = filterTestGitEnv(os.Environ())
+
+	return cmd
+}
+
+// testGitCmdInDir creates a git command with filtered environment and working directory.
+// Uses cmd.Dir instead of -C flag so child processes inherit the correct CWD.
+func testGitCmdInDir(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = filterTestGitEnv(os.Environ())
+
+	return cmd
+}
+
+// writeTestFile writes content to a file for testing purposes.
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.WriteFile(path, []byte(content), 0o600)
+	if err != nil {
+		t.Fatalf("failed to write file: %v", err)
+	}
+}
+
+// statTestPath checks if a path exists for testing purposes.
+func statTestPath(path string) bool {
+	_, err := os.Stat(path)
+
+	return err == nil
+}
+
+// initRealGitRepo creates a real git repository in the given directory.
+// Returns the repo path.
+func initRealGitRepo(t *testing.T, dir string) string {
+	t.Helper()
+
+	// Initialize git repo with main as initial branch
+	cmd := testGitCmd("init", "--initial-branch=master")
+	cmd.Dir = dir
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git init failed: %v\n%s", err, out)
+	}
+
+	// Configure git user for commits
+	cmd = testGitCmd("config", "user.email", "test@test.com")
+	cmd.Dir = dir
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git config email failed: %v\n%s", err, out)
+	}
+
+	cmd = testGitCmd("config", "user.name", "Test User")
+	cmd.Dir = dir
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git config name failed: %v\n%s", err, out)
+	}
+
+	// Disable commit signing for tests
+	cmd = testGitCmd("config", "commit.gpgsign", "false")
+	cmd.Dir = dir
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git config gpgsign failed: %v\n%s", err, out)
+	}
+
+	// Create a file and commit it
+	testFile := filepath.Join(dir, "README.md")
+	writeTestFile(t, testFile, "# Test\n")
+
+	cmd = testGitCmd("add", ".")
+	cmd.Dir = dir
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+
+	cmd = testGitCmd("commit", "-m", "initial commit")
+	cmd.Dir = dir
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git commit failed: %v\n%s", err, out)
+	}
+
+	return dir
 }

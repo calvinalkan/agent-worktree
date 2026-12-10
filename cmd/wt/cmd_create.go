@@ -6,28 +6,52 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/calvinalkan/agent-task/pkg/fs"
 	flag "github.com/spf13/pflag"
 )
 
-// ErrNameAlreadyInUse is returned when the requested worktree name is already in use.
-var ErrNameAlreadyInUse = errors.New("name already in use (use wt list to see worktrees)")
+// Errors for create command.
+var (
+	// ErrNameAlreadyInUse is returned when the requested worktree name is already in use.
+	ErrNameAlreadyInUse = errors.New("name already in use (use wt list to see worktrees)")
 
-// errSwitchAndJSONMutuallyExclusive is returned when both --switch and --json are specified.
-var errSwitchAndJSONMutuallyExclusive = errors.New("cannot use --switch and --json together")
+	errSwitchAndJSONMutuallyExclusive = errors.New("cannot use --switch and --json together")
+	errAcquiringCreateLock            = errors.New("acquiring create lock")
+	errCreateLockTimedOut             = errors.New("another wt process may be running")
+)
+
+// createLockTimeout is the maximum time to wait for the create lock.
+// We only hold the lock during ID/name generation and metadata write, not during copies or hooks.
+const createLockTimeout = 5 * time.Second
+
+// worktreeExcludePattern is the pattern added to .git/info/exclude
+// to prevent .wt/worktree.json from being tracked.
+const worktreeExcludePattern = ".wt/worktree.json"
+
+type createOptions struct {
+	customName   string
+	fromBranch   string
+	backend      string
+	withChanges  bool
+	noCopy       bool
+	jsonOutput   bool
+	switchOutput bool
+}
 
 // CreateCmd returns the create command.
-func CreateCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
+func CreateCmd(cfg Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("create", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.StringP("name", "n", "", "Worktree and branch name (default: auto-generated)")
 	flags.StringP("from-branch", "b", "", "Branch to base off (default: current branch)")
+	flags.String("backend", "", "Worktree backend: auto, git, reflink, zfs (default: config or auto)")
 	flags.Bool("with-changes", false, "Copy staged, unstaged, and untracked files to new worktree")
+	flags.Bool("no-copy", false, "Skip copying untracked/ignored caches from repository")
 	flags.Bool("json", false, "Output as JSON")
 	flags.BoolP("switch", "s", false, "Output only the path (for use with cd)")
 
@@ -42,64 +66,53 @@ A git branch is created with the same name as the worktree. The worktree
 directory is created at <base>/<repo>/<name>, where base is configured
 in .wt/config.json or ~/.config/wt/config.json.
 
+Backends (--backend or "backend" in config.json, default "auto"):
+  • auto     - picks zfs (if repo is a ZFS dataset mountpoint with non-interactive
+               privileges), else reflink (OpenZFS block cloning, Btrfs, XFS),
+               else git
+  • reflink  - CoW-clones working tree and warm caches without sudo or datasets
+  • zfs      - O(1) ZFS dataset snapshot + clone attached as a linked git worktree
+  • git      - standard git worktree add (+ configured "copy" paths)
+
 Metadata is written to .wt/worktree.json inside the new worktree.
 If .wt/hooks/post-create exists and is executable, it runs after creation.`,
 		Exec: func(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, _ []string) error {
-			customName, _ := flags.GetString("name")
-			fromBranch, _ := flags.GetString("from-branch")
-			withChanges, _ := flags.GetBool("with-changes")
-			jsonOutput, _ := flags.GetBool("json")
-			switchOutput, _ := flags.GetBool("switch")
+			opts := createOptions{}
+			opts.customName, _ = flags.GetString("name")
+			opts.fromBranch, _ = flags.GetString("from-branch")
+			opts.backend, _ = flags.GetString("backend")
+			opts.withChanges, _ = flags.GetBool("with-changes")
+			opts.noCopy, _ = flags.GetBool("no-copy")
+			opts.jsonOutput, _ = flags.GetBool("json")
+			opts.switchOutput, _ = flags.GetBool("switch")
 
-			if jsonOutput && switchOutput {
+			if opts.jsonOutput && opts.switchOutput {
 				return errSwitchAndJSONMutuallyExclusive
 			}
 
-			return execCreate(ctx, stdout, stderr, cfg, fsys, git, env, customName, fromBranch, withChanges, jsonOutput, switchOutput)
+			return execCreate(ctx, stdout, stderr, cfg, git, env, opts)
 		},
 	}
 }
 
-// createLockTimeout is the maximum time to wait for the create lock.
-// This is short because we only hold the lock during ID/name generation
-// and metadata write, not during slow operations like hooks.
-const createLockTimeout = 5 * time.Second
-
-// worktreeLockPath returns the path to the lock file for worktree operations.
-// We use a dedicated lock file inside the git common directory to:
-// - Avoid orphan files in the workspace (it's inside .git/)
-// - Avoid conflicts with git operations (dedicated file, not used by git)
-// - Ensure all worktrees share the same lock (using git common dir)
-// - Handle cleanup automatically (deleted when repo is deleted).
-func worktreeLockPath(gitCommonDir string) string {
-	return filepath.Join(gitCommonDir, "wt.lock")
-}
-
-// worktreeExcludePattern is the pattern added to .git/info/exclude
-// to prevent .wt/worktree.json from being tracked.
-const worktreeExcludePattern = ".wt/worktree.json"
-
 // ensureWorktreeExcluded adds .wt/worktree.json to .git/info/exclude if not present.
 // Returns a warning message if the operation fails, or empty string on success.
-func ensureWorktreeExcluded(fsys fs.FS, gitCommonDir string) string {
+func ensureWorktreeExcluded(gitCommonDir string) string {
 	excludePath := filepath.Join(gitCommonDir, "info", "exclude")
 
-	// Read existing content
-	content, err := fsys.ReadFile(excludePath)
+	content, err := os.ReadFile(excludePath)
 	if err != nil {
 		return fmt.Sprintf("warning: could not read %s: %v\nPlease add '%s' to your .gitignore manually.",
 			excludePath, err, worktreeExcludePattern)
 	}
 
-	// Check if pattern already exists
 	lines := strings.SplitSeq(string(content), "\n")
 	for line := range lines {
 		if strings.TrimSpace(line) == worktreeExcludePattern {
-			return "" // Already present
+			return ""
 		}
 	}
 
-	// Append pattern
 	newContent := string(content)
 	if newContent != "" && !strings.HasSuffix(newContent, "\n") {
 		newContent += "\n"
@@ -107,8 +120,7 @@ func ensureWorktreeExcluded(fsys fs.FS, gitCommonDir string) string {
 
 	newContent += worktreeExcludePattern + "\n"
 
-	// Write back
-	err = fsys.WriteFile(excludePath, []byte(newContent), 0o644)
+	err = os.WriteFile(excludePath, []byte(newContent), 0o600)
 	if err != nil {
 		return fmt.Sprintf("warning: could not update %s: %v\nPlease add '%s' to your .gitignore manually.",
 			excludePath, err, worktreeExcludePattern)
@@ -121,33 +133,58 @@ func execCreate(
 	ctx context.Context,
 	stdout, stderr io.Writer,
 	cfg Config,
-	fsys fs.FS,
 	git *Git,
 	env map[string]string,
-	customName, fromBranch string,
-	withChanges, jsonOutput, switchOutput bool,
+	opts createOptions,
 ) error {
-	// 1. Verify git repository and get main repo root
-	// MainRepoRoot returns the main repo's root even when inside a worktree,
-	// ensuring all worktrees share the same base directory and lock file.
-	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
+	return execCreateWithHooks(ctx, stdout, stderr, cfg, git, env, opts, defaultBackendHooks())
+}
+
+func execCreateWithHooks(
+	ctx context.Context,
+	stdout, stderr io.Writer,
+	cfg Config,
+	git *Git,
+	env map[string]string,
+	opts createOptions,
+	hooks backendHooks,
+) error {
+	if opts.customName != "" {
+		err := validateWorktreeName(opts.customName)
+		if err != nil {
+			return err
+		}
+	}
+
+	requestedBackend := opts.backend
+	if requestedBackend == "" {
+		requestedBackend = cfg.Backend
+	}
+
+	if requestedBackend == "" {
+		requestedBackend = backendAuto
+	}
+
+	err := validateBackendMode(requestedBackend)
 	if err != nil {
 		return err
 	}
 
-	// 2. Get git common directory (shared across all worktrees) for locking
-	gitCommonDir, err := git.GitCommonDir(ctx, cfg.EffectiveCwd)
+	repo, err := openRepoContext(ctx, cfg, git, env)
 	if err != nil {
-		return fmt.Errorf("cannot determine git directory: %w", err)
+		return err
 	}
 
-	// 2a. Ensure .wt/worktree.json is excluded from git tracking
-	if warning := ensureWorktreeExcluded(fsys, gitCommonDir); warning != "" {
+	srcWorktreeRoot, err := git.RepoRoot(ctx, cfg.EffectiveCwd)
+	if err != nil {
+		return err
+	}
+
+	if warning := ensureWorktreeExcluded(repo.gitCommonDir); warning != "" {
 		fprintln(stderr, warning)
 	}
 
-	// 3. Resolve base branch
-	baseBranch := fromBranch
+	baseBranch := opts.fromBranch
 	if baseBranch == "" {
 		baseBranch, err = git.CurrentBranch(ctx, cfg.EffectiveCwd)
 		if err != nil {
@@ -155,38 +192,36 @@ func execCreate(
 		}
 	}
 
-	// 4. Create base directory if needed (must exist before locking)
-	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
-
-	err = fsys.MkdirAll(baseDir, 0o750)
+	err = os.MkdirAll(repo.baseDir, 0o750)
 	if err != nil {
 		return fmt.Errorf("cannot create base directory: %w", err)
 	}
 
-	// 5. Acquire exclusive lock for ID generation
-	// This prevents race conditions when multiple processes create worktrees
-	locker := fs.NewLocker(fsys)
-	lockPath := worktreeLockPath(gitCommonDir)
+	zfs := NewZFSRunner(env)
 
-	lockCtx, lockCancel := context.WithTimeout(ctx, createLockTimeout)
-	defer lockCancel()
-
-	lock, err := locker.LockWithTimeout(lockCtx, lockPath)
+	resolvedBackend, zfsInfo, err := selectBackend(ctx, requestedBackend, zfs, hooks, repo)
 	if err != nil {
-		return fmt.Errorf("acquiring create lock (another wt process may be running): %w", err)
+		return err
 	}
 
-	// Safety net - Close is idempotent; we release early after metadata write
-	// but this handles cleanup on early returns
+	lock, err := acquireRepoLock(
+		ctx,
+		worktreeLockPath(repo.gitCommonDir),
+		createLockTimeout,
+		errAcquiringCreateLock,
+		errCreateLockTimedOut,
+	)
+	if err != nil {
+		return err
+	}
+
 	defer func() { _ = lock.Close() }()
 
-	// 6. Find existing worktrees (safe now, we hold the lock)
-	existing, err := findWorktrees(fsys, baseDir)
+	existing, err := findWorktrees(repo.baseDir)
 	if err != nil {
 		return fmt.Errorf("scanning existing worktrees: %w", err)
 	}
 
-	// Calculate next ID
 	nextID := 1
 	for _, wt := range existing {
 		if wt.ID >= nextID {
@@ -194,7 +229,6 @@ func execCreate(
 		}
 	}
 
-	// 7. Generate agent_id
 	existingNames := getExistingNames(existing)
 
 	agentID, err := generateAgentID(existingNames)
@@ -202,93 +236,71 @@ func execCreate(
 		return err
 	}
 
-	// 8. Set name
-	name := customName
+	name := opts.customName
 	if name == "" {
 		name = agentID
 	}
 
-	// Check name collision (in case --name was provided)
 	if slices.Contains(existingNames, name) {
 		return fmt.Errorf("%w: %s", ErrNameAlreadyInUse, name)
 	}
 
-	// 9. Resolve worktree path
-	wtPath := resolveWorktreePath(cfg, mainRepoRoot, name, env)
+	wtPath := resolveWorktreePath(cfg, repo.mainRepoRoot, name, env)
 
-	// 10. git worktree add -b <name> <path> <base-branch>
-	err = git.WorktreeAdd(ctx, mainRepoRoot, wtPath, name, baseBranch)
-	if err != nil {
-		return err
-	}
-
-	// 11. Write .wt/worktree.json metadata
 	info := &WorktreeInfo{
 		Name:       name,
 		AgentID:    agentID,
 		ID:         nextID,
 		BaseBranch: baseBranch,
+		Backend:    resolvedBackend,
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, info)
+	err = materializeWorktreeByBackend(
+		ctx,
+		zfs,
+		git,
+		hooks,
+		repo,
+		zfsInfo,
+		requestedBackend,
+		srcWorktreeRoot,
+		wtPath,
+		baseBranch,
+		info,
+		lock,
+		cfg.Copy,
+		opts,
+	)
 	if err != nil {
-		// Rollback: remove worktree
-		rmErr := git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
-		brErr := git.BranchDelete(ctx, mainRepoRoot, name, true)
-
-		return errors.Join(
-			fmt.Errorf("writing worktree metadata: %w", err),
-			rmErr,
-			brErr,
-		)
+		return err
 	}
 
-	// Release lock early - only needed for ID/name generation.
-	// Close is idempotent; defer above handles cleanup on early returns.
-	_ = lock.Close()
-
-	// 12. If --with-changes: copy uncommitted changes
-	if withChanges {
-		err = copyUncommittedChanges(ctx, fsys, git, cfg.EffectiveCwd, wtPath)
-		if err != nil {
-			// Rollback: remove worktree and delete branch
-			rmErr := git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
-			brErr := git.BranchDelete(ctx, mainRepoRoot, name, true)
-
-			return errors.Join(
-				fmt.Errorf("copying uncommitted changes: %w", err),
-				rmErr,
-				brErr,
-			)
-		}
-	}
-
-	// 13. Run post-create hook
-	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stdout, stderr)
+	// Route hook stdout and stderr to stderr so machine-parseable stdout
+	// (--json and --switch) stays clean.
+	hookRunner := NewHookRunner(repo.mainRepoRoot, env, stderr, stderr)
 
 	err = hookRunner.RunPostCreate(ctx, info, wtPath)
 	if err != nil {
-		// Rollback: remove worktree and delete branch
-		rmErr := git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
-		brErr := git.BranchDelete(ctx, mainRepoRoot, name, true)
-
-		return errors.Join(
+		return rollbackCreatedWorktree(
+			ctx,
+			zfs,
+			git,
+			repo.mainRepoRoot,
+			wtPath,
+			info,
 			fmt.Errorf("post-create hook failed (check hook output above): %w", err),
-			rmErr,
-			brErr,
 		)
 	}
 
-	// 14. Print success output
-	if switchOutput {
+	if opts.switchOutput {
 		fprintln(stdout, wtPath)
 
 		return nil
 	}
 
-	if jsonOutput {
-		return outputCreateJSON(stdout, name, agentID, nextID, wtPath, baseBranch)
+	if opts.jsonOutput {
+		return outputCreateJSON(stdout, info, wtPath)
 	}
 
 	fprintln(stderr, "Created worktree:")
@@ -298,41 +310,151 @@ func execCreate(
 	fprintf(stdout, "  path:        %s\n", wtPath)
 	fprintf(stdout, "  branch:      %s\n", name)
 	fprintf(stdout, "  from:        %s\n", baseBranch)
+	fprintf(stdout, "  backend:     %s\n", info.Backend)
 
 	return nil
 }
 
-// copyUncommittedChanges copies staged, unstaged, and untracked files from srcDir to dstDir.
-// It respects .gitignore for untracked files.
-func copyUncommittedChanges(ctx context.Context, fsys fs.FS, git *Git, srcDir, dstDir string) error {
-	// Get all uncommitted files (staged, unstaged, and untracked)
-	files, err := git.ChangedFiles(ctx, srcDir)
+func materializeWorktreeByBackend(
+	ctx context.Context,
+	zfs *ZFSRunner,
+	git *Git,
+	hooks backendHooks,
+	repo repoContext,
+	zfsInfo zfsPlan,
+	requestedBackend, srcWorktreeRoot, wtPath, baseBranch string,
+	info *WorktreeInfo,
+	lock *repoLock,
+	copyPaths []string,
+	opts createOptions,
+) error {
+	switch info.Backend {
+	case backendZFS:
+		allowPrompt := requestedBackend == backendZFS
+
+		err := materializeZFSWorktree(
+			ctx,
+			zfs,
+			git,
+			repo,
+			zfsInfo,
+			srcWorktreeRoot,
+			wtPath,
+			baseBranch,
+			info,
+			lock,
+			copyPaths,
+			opts,
+			allowPrompt,
+		)
+		if err == nil {
+			return nil
+		}
+
+		// In auto mode, if zfs snapshot/clone fails due to privilege/sandbox limits
+		// before attaching git metadata, degrade cleanly to reflink or git.
+		if requestedBackend == backendAuto && info.ZFS == nil && isZFSPermissionError(err.Error(), err) {
+			if hooks.probeReflink(repo.mainRepoRoot, repo.gitCommonDir, repo.baseDir) {
+				info.Backend = backendReflink
+
+				return materializeReflinkWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, baseBranch, info, lock, copyPaths, opts)
+			}
+
+			info.Backend = backendGit
+
+			return materializeGitWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, baseBranch, info, lock, copyPaths, opts)
+		}
+
+		return err
+
+	case backendReflink:
+		return materializeReflinkWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, baseBranch, info, lock, copyPaths, opts)
+
+	default:
+		info.Backend = backendGit
+
+		return materializeGitWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, baseBranch, info, lock, copyPaths, opts)
+	}
+}
+
+func materializeGitWorktree(
+	ctx context.Context,
+	git *Git,
+	repo repoContext,
+	srcWorktreeRoot, wtPath, baseBranch string,
+	info *WorktreeInfo,
+	lock *repoLock,
+	copyPaths []string,
+	opts createOptions,
+) error {
+	err := git.WorktreeAdd(ctx, repo.mainRepoRoot, wtPath, info.Name, baseBranch)
+	if err != nil {
+		return err
+	}
+
+	err = writeWorktreeInfo(wtPath, info)
+	if err != nil {
+		return rollbackCreatedWorktree(
+			ctx,
+			nil,
+			git,
+			repo.mainRepoRoot,
+			wtPath,
+			info,
+			fmt.Errorf("writing worktree metadata: %w", err),
+		)
+	}
+
+	_ = lock.Close()
+
+	if !opts.noCopy && len(copyPaths) > 0 {
+		err = copyConfiguredPaths(ctx, repo.mainRepoRoot, wtPath, copyPaths)
+		if err != nil {
+			return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, err)
+		}
+	}
+
+	if opts.withChanges {
+		err = copyUncommittedChanges(ctx, git, srcWorktreeRoot, wtPath, repo.baseDir)
+		if err != nil {
+			return rollbackCreatedWorktree(
+				ctx,
+				nil,
+				git,
+				repo.mainRepoRoot,
+				wtPath,
+				info,
+				fmt.Errorf("copying uncommitted changes: %w", err),
+			)
+		}
+	}
+
+	return nil
+}
+
+// copyUncommittedChanges copies staged, unstaged, and untracked files from srcRoot to dstDir,
+// preserving file modes and symlinks and using CoW reflinks when supported.
+func copyUncommittedChanges(ctx context.Context, git *Git, srcRoot, dstDir, baseDir string) error {
+	files, err := git.ChangedFiles(ctx, srcRoot)
 	if err != nil {
 		return fmt.Errorf("getting changed files: %w", err)
 	}
 
-	// Copy each file
 	for _, relPath := range files {
-		srcPath := filepath.Join(srcDir, relPath)
-		dstPath := filepath.Join(dstDir, relPath)
-
-		// Read source file
-		data, readErr := fsys.ReadFile(srcPath)
-		if readErr != nil {
-			// File might have been deleted (shown in diff but gone), skip silently
+		srcPath := filepath.Join(srcRoot, relPath)
+		if isInsidePath(srcPath, baseDir) {
 			continue
 		}
 
-		// Create parent directories
-		mkdirErr := fsys.MkdirAll(filepath.Dir(dstPath), 0o755)
-		if mkdirErr != nil {
-			return fmt.Errorf("creating directory for %s: %w", relPath, mkdirErr)
+		info, statErr := os.Lstat(srcPath)
+		if statErr != nil || info.IsDir() {
+			// Deleted files or nested git repositories/worktrees reported as directory gitlinks.
+			continue
 		}
 
-		// Write to destination
-		writeErr := fsys.WriteFile(dstPath, data, 0o644)
-		if writeErr != nil {
-			return fmt.Errorf("writing %s: %w", relPath, writeErr)
+		err = copyPathReflink(ctx, srcRoot, dstDir, relPath, true, true)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -347,16 +469,18 @@ type jsonCreateOutput struct {
 	Path    string `json:"path"`
 	Branch  string `json:"branch"`
 	From    string `json:"from"`
+	Backend string `json:"backend"`
 }
 
-func outputCreateJSON(output io.Writer, name, agentID string, id int, path, from string) error {
+func outputCreateJSON(output io.Writer, info *WorktreeInfo, path string) error {
 	result := jsonCreateOutput{
-		Name:    name,
-		AgentID: agentID,
-		ID:      id,
+		Name:    info.Name,
+		AgentID: info.AgentID,
+		ID:      info.ID,
 		Path:    path,
-		Branch:  name,
-		From:    from,
+		Branch:  info.Name,
+		From:    info.BaseBranch,
+		Backend: effectiveWorktreeBackend(info.Backend),
 	}
 
 	enc := json.NewEncoder(output)

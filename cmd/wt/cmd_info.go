@@ -6,26 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
-	"strconv"
 
-	"github.com/calvinalkan/agent-task/pkg/fs"
 	flag "github.com/spf13/pflag"
 )
 
 // Errors for info command.
 var (
-	errNotInWorktree        = errors.New("this is a regular branch, not a worktree (use wt list to find worktrees)")
-	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created)")
+	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created, backend)")
 	errWorktreeNotFoundInfo = errors.New("worktree not found")
 )
 
 // InfoCmd returns the info command.
-func InfoCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
+func InfoCmd(cfg Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
-	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created")
+	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created, backend")
 
 	return &Command{
 		Flags: flags,
@@ -48,7 +44,7 @@ Examples:
   wt info --field id          # Get worktree ID for port allocation
   wt info foo --field path    # Get path for a specific worktree`,
 		Exec: func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []string) error {
-			return execInfo(ctx, stdin, stdout, stderr, cfg, fsys, git, env, flags, args)
+			return execInfo(ctx, stdin, stdout, stderr, cfg, git, env, flags, args)
 		},
 	}
 }
@@ -58,7 +54,6 @@ func execInfo(
 	_ io.Reader,
 	stdout, _ io.Writer,
 	cfg Config,
-	fsys fs.FS,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -67,103 +62,25 @@ func execInfo(
 	jsonOutput, _ := flags.GetBool("json")
 	field, _ := flags.GetString("field")
 
-	// Get main repo root (works from inside worktrees too)
-	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
+	repo, err := openRepoContext(ctx, cfg, git, env)
 	if err != nil {
 		return err
 	}
 
-	var info WorktreeInfo
-
-	var wtPath string
-
-	if len(args) > 0 {
-		// Lookup by identifier
-		identifier := args[0]
-
-		baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
-
-		worktrees, findErr := findWorktreesWithPaths(fsys, baseDir)
-		if findErr != nil {
-			return fmt.Errorf("scanning worktrees: %w", findErr)
-		}
-
-		wt, found := findWorktreeByIdentifier(worktrees, identifier)
-		if !found {
-			return fmt.Errorf("%w: %s", errWorktreeNotFoundInfo, identifier)
-		}
-
-		info = wt.WorktreeInfo
-		wtPath = wt.Path
-	} else {
-		// Current worktree mode
-		wtPath, err = findWorktreeRoot(fsys, cfg.EffectiveCwd)
-		if err != nil {
-			return errNotInWorktree
-		}
-
-		info, err = readWorktreeInfo(fsys, wtPath)
-		if err != nil {
-			return err
-		}
+	wt, err := resolveTargetWorktree(repo.baseDir, cfg.EffectiveCwd, args, errWorktreeNotFoundInfo)
+	if err != nil {
+		return err
 	}
 
-	// If --field is specified, output only that field
 	if field != "" {
-		return outputField(stdout, &info, wtPath, field)
+		return outputField(stdout, &wt.WorktreeInfo, wt.Path, field)
 	}
 
-	// Full output
 	if jsonOutput {
-		return outputInfoJSON(stdout, &info, wtPath)
+		return outputInfoJSON(stdout, &wt.WorktreeInfo, wt.Path)
 	}
 
-	return outputInfoText(stdout, &info, wtPath)
-}
-
-// findWorktreeByIdentifier searches worktrees by name, agent_id, or numeric id.
-func findWorktreeByIdentifier(worktrees []WorktreeWithPath, identifier string) (WorktreeWithPath, bool) {
-	// Try numeric ID first
-	id, err := strconv.Atoi(identifier)
-	if err == nil {
-		for _, wt := range worktrees {
-			if wt.ID == id {
-				return wt, true
-			}
-		}
-	}
-
-	// Try name or agent_id
-	for _, wt := range worktrees {
-		if wt.Name == identifier || wt.AgentID == identifier {
-			return wt, true
-		}
-	}
-
-	return WorktreeWithPath{}, false
-}
-
-// findWorktreeRoot walks up from startDir looking for .wt/worktree.json.
-// Returns the worktree root directory path or an error if not found.
-func findWorktreeRoot(fsys fs.FS, startDir string) (string, error) {
-	dir := startDir
-
-	for {
-		infoPath := filepath.Join(dir, ".wt", "worktree.json")
-
-		_, err := fsys.Stat(infoPath)
-		if err == nil {
-			return dir, nil
-		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			// Reached filesystem root
-			return "", errNotInWorktree
-		}
-
-		dir = parent
-	}
+	return outputInfoText(stdout, &wt.WorktreeInfo, wt.Path)
 }
 
 func outputField(stdout io.Writer, info *WorktreeInfo, path, field string) error {
@@ -180,6 +97,8 @@ func outputField(stdout io.Writer, info *WorktreeInfo, path, field string) error
 		fprintln(stdout, info.BaseBranch)
 	case "created":
 		fprintln(stdout, info.Created.Format("2006-01-02T15:04:05Z"))
+	case "backend":
+		fprintln(stdout, effectiveWorktreeBackend(info.Backend))
 	default:
 		return fmt.Errorf("%w: %s", errInvalidField, field)
 	}
@@ -193,6 +112,7 @@ func outputInfoText(stdout io.Writer, info *WorktreeInfo, path string) error {
 	fprintf(stdout, "id:          %d\n", info.ID)
 	fprintf(stdout, "path:        %s\n", path)
 	fprintf(stdout, "base_branch: %s\n", info.BaseBranch)
+	fprintf(stdout, "backend:     %s\n", effectiveWorktreeBackend(info.Backend))
 	fprintf(stdout, "created:     %s\n", info.Created.Format("2006-01-02T15:04:05Z"))
 
 	return nil
@@ -204,6 +124,7 @@ type infoJSON struct {
 	ID         int    `json:"id"`
 	Path       string `json:"path"`
 	BaseBranch string `json:"base_branch"`
+	Backend    string `json:"backend"`
 	Created    string `json:"created"`
 }
 
@@ -214,6 +135,7 @@ func outputInfoJSON(stdout io.Writer, info *WorktreeInfo, path string) error {
 		ID:         info.ID,
 		Path:       path,
 		BaseBranch: info.BaseBranch,
+		Backend:    effectiveWorktreeBackend(info.Backend),
 		Created:    info.Created.Format("2006-01-02T15:04:05Z"),
 	}
 

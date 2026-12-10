@@ -31,6 +31,11 @@ var (
 	ErrGitPush           = errors.New("pushing to remote")
 	ErrGitRemoteCheck    = errors.New("checking remote")
 	ErrGitRefCheck       = errors.New("checking ref")
+	ErrGitWorktreeRepair = errors.New("repairing worktree")
+	ErrGitPathLookup     = errors.New("resolving git path")
+	ErrGitHeadCommit     = errors.New("resolving HEAD commit")
+	ErrGitResetHard      = errors.New("resetting worktree")
+	ErrGitClean          = errors.New("cleaning untracked files")
 )
 
 // Git provides git operations with explicit environment control.
@@ -137,6 +142,91 @@ func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBra
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// WorktreeAddNoCheckout creates a linked worktree and branch without populating tracked files.
+func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "-b", branch, wtPath, baseBranch)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// WorktreeRepair updates git worktree back-references after moving a worktree .git pointer file.
+func (g *Git) WorktreeRepair(ctx context.Context, repoRoot, wtPath string) error {
+	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "repair", wtPath)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeRepair, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// GitPath resolves a path inside the worktree's git directory (for example, "index").
+func (g *Git) GitPath(ctx context.Context, dir, rel string) (string, error) {
+	cmd := g.newCmdInDir(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", rel)
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrGitPathLookup, err)
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+// HeadCommit returns the commit hash of HEAD in dir.
+func (g *Git) HeadCommit(ctx context.Context, dir string) (string, error) {
+	cmd := g.newCmdInDir(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrGitHeadCommit, err)
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ResetHard resets the index and tracked working tree in dir to rev.
+func (g *Git) ResetHard(ctx context.Context, dir, rev string) error {
+	cmd := g.newCmdInDir(ctx, dir, "reset", "--hard", rev)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitResetHard, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// CleanUntracked removes untracked files and directories in dir.
+// When includeIgnored is false, .gitignored build caches are preserved.
+func (g *Git) CleanUntracked(ctx context.Context, dir string, includeIgnored bool, excludePatterns ...string) error {
+	modeFlag := "-fd"
+	if includeIgnored {
+		modeFlag = "-fdx"
+	}
+
+	args := make([]string, 0, 2+len(excludePatterns)*2)
+	args = append(args, "clean", modeFlag)
+
+	for _, pat := range excludePatterns {
+		args = append(args, "-e", pat)
+	}
+
+	cmd := g.newCmdInDir(ctx, dir, args...)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitClean, err, strings.TrimSpace(string(out)))
 	}
 
 	return nil

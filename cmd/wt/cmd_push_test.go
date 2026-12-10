@@ -7,119 +7,6 @@ import (
 	"testing"
 )
 
-// setupBareRemote creates a bare git repo and adds it as "origin" remote.
-// Returns the path to the bare repo.
-func setupBareRemote(t *testing.T, repoDir string) string {
-	t.Helper()
-
-	bareDir := t.TempDir()
-	bareRepo := filepath.Join(bareDir, "origin.git")
-
-	// Create bare clone using file:// protocol to avoid git interpreting path as command
-	repoURL := "file://" + repoDir
-	cmd := testGitCmd("clone", "--bare", repoURL, bareRepo)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git clone --bare failed: %v\n%s", err, out)
-	}
-
-	// Add as origin
-	cmd = testGitCmdInDir(repoDir, "remote", "add", "origin", bareRepo)
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git remote add origin failed: %v\n%s", err, out)
-	}
-
-	// Fetch to get origin/master
-	cmd = testGitCmdInDir(repoDir, "fetch", "origin")
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git fetch origin failed: %v\n%s", err, out)
-	}
-
-	return bareRepo
-}
-
-// setupMultipleRemotes creates two bare repos and adds them as "origin" and "upstream".
-// Returns paths to both bare repos.
-func setupMultipleRemotes(t *testing.T, repoDir string) (string, string) {
-	t.Helper()
-
-	tmpDir := t.TempDir()
-	repoURL := "file://" + repoDir
-
-	// Create origin
-	origin := filepath.Join(tmpDir, "origin.git")
-
-	cmd := testGitCmd("clone", "--bare", repoURL, origin)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git clone --bare origin failed: %v\n%s", err, out)
-	}
-
-	// Create upstream
-	upstream := filepath.Join(tmpDir, "upstream.git")
-
-	cmd = testGitCmd("clone", "--bare", repoURL, upstream)
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git clone --bare upstream failed: %v\n%s", err, out)
-	}
-
-	// Add both remotes
-	cmd = testGitCmdInDir(repoDir, "remote", "add", "origin", origin)
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git remote add origin failed: %v\n%s", err, out)
-	}
-
-	cmd = testGitCmdInDir(repoDir, "remote", "add", "upstream", upstream)
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git remote add upstream failed: %v\n%s", err, out)
-	}
-
-	// Fetch all
-	cmd = testGitCmdInDir(repoDir, "fetch", "--all")
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git fetch --all failed: %v\n%s", err, out)
-	}
-
-	return origin, upstream
-}
-
-// gitBareRepoContainsFile checks if a file exists on a branch in a bare repo.
-func gitBareRepoContainsFile(t *testing.T, bareRepo, branch, filename string) bool {
-	t.Helper()
-
-	cmd := testGitCmdInDir(bareRepo, "cat-file", "-e", branch+":"+filename)
-
-	err := cmd.Run()
-
-	return err == nil
-}
-
-// pushToBareRepo pushes a branch from a worktree to a bare repo (simulates someone else pushing).
-func pushToBareRepo(t *testing.T, repoDir, bareRepo, branch string) {
-	t.Helper()
-
-	cmd := testGitCmdInDir(repoDir, "push", bareRepo, branch)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git push to bare repo failed: %v\n%s", err, out)
-	}
-}
-
 func Test_Push_Returns_Error_When_Not_In_Worktree(t *testing.T) {
 	t.Parallel()
 
@@ -516,7 +403,7 @@ func Test_Push_Runs_Hook_When_PreDelete_Exists(t *testing.T) {
 
 	// Create hook that writes a marker file
 	hookMarker := filepath.Join(c.Dir, "hook-ran.txt")
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "WT_NAME=$WT_NAME" > "` + hookMarker + `"
 `
 	c.WriteExecutable(".wt/hooks/pre-delete", hookScript)
@@ -1343,5 +1230,118 @@ func Test_Push_Succeeds_When_By_Name_With_Onto(t *testing.T) {
 	// Verify commit is on develop branch
 	if !gitBareRepoContainsFile(t, bareRepo, "develop", "onto.txt") {
 		t.Error("onto.txt should be on develop branch in bare repo")
+	}
+}
+
+// setupBareRemote creates a bare git repo and adds it as "origin" remote.
+// Returns the path to the bare repo.
+func setupBareRemote(t *testing.T, repoDir string) string {
+	t.Helper()
+
+	bareDir := t.TempDir()
+	bareRepo := filepath.Join(bareDir, "origin.git")
+
+	// Create bare clone using file:// protocol to avoid git interpreting path as command
+	repoURL := "file://" + repoDir
+	cmd := testGitCmd("clone", "--bare", repoURL, bareRepo)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git clone --bare failed: %v\n%s", err, out)
+	}
+
+	// Add as origin
+	cmd = testGitCmdInDir(repoDir, "remote", "add", "origin", bareRepo)
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git remote add origin failed: %v\n%s", err, out)
+	}
+
+	// Fetch to get origin/master
+	cmd = testGitCmdInDir(repoDir, "fetch", "origin")
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git fetch origin failed: %v\n%s", err, out)
+	}
+
+	return bareRepo
+}
+
+// setupMultipleRemotes creates two bare repos and adds them as "origin" and "upstream".
+// Returns paths to both bare repos.
+func setupMultipleRemotes(t *testing.T, repoDir string) (string, string) {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+	repoURL := "file://" + repoDir
+
+	// Create origin
+	origin := filepath.Join(tmpDir, "origin.git")
+
+	cmd := testGitCmd("clone", "--bare", repoURL, origin)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git clone --bare origin failed: %v\n%s", err, out)
+	}
+
+	// Create upstream
+	upstream := filepath.Join(tmpDir, "upstream.git")
+
+	cmd = testGitCmd("clone", "--bare", repoURL, upstream)
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git clone --bare upstream failed: %v\n%s", err, out)
+	}
+
+	// Add both remotes
+	cmd = testGitCmdInDir(repoDir, "remote", "add", "origin", origin)
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git remote add origin failed: %v\n%s", err, out)
+	}
+
+	cmd = testGitCmdInDir(repoDir, "remote", "add", "upstream", upstream)
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git remote add upstream failed: %v\n%s", err, out)
+	}
+
+	// Fetch all
+	cmd = testGitCmdInDir(repoDir, "fetch", "--all")
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git fetch --all failed: %v\n%s", err, out)
+	}
+
+	return origin, upstream
+}
+
+// gitBareRepoContainsFile checks if a file exists on a branch in a bare repo.
+func gitBareRepoContainsFile(t *testing.T, bareRepo, branch, filename string) bool {
+	t.Helper()
+
+	cmd := testGitCmdInDir(bareRepo, "cat-file", "-e", branch+":"+filename)
+
+	err := cmd.Run()
+
+	return err == nil
+}
+
+// pushToBareRepo pushes a branch from a worktree to a bare repo (simulates someone else pushing).
+func pushToBareRepo(t *testing.T, repoDir, bareRepo, branch string) {
+	t.Helper()
+
+	cmd := testGitCmdInDir(repoDir, "push", bareRepo, branch)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git push to bare repo failed: %v\n%s", err, out)
 	}
 }

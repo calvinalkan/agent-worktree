@@ -9,57 +9,19 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 const windowsOS = "windows"
-
-// writeExecutableFile writes an executable script, ensuring it's fully synced
-// to disk before returning. This avoids "text file busy" errors on exec.
-func writeExecutableFile(t *testing.T, path string, content []byte) {
-	t.Helper()
-
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
-	if err != nil {
-		t.Fatalf("failed to create executable %s: %v", path, err)
-	}
-
-	_, err = f.Write(content)
-	if err != nil {
-		_ = f.Close()
-
-		t.Fatalf("failed to write executable %s: %v", path, err)
-	}
-
-	err = f.Sync()
-	if err != nil {
-		_ = f.Close()
-
-		t.Fatalf("failed to sync executable %s: %v", path, err)
-	}
-
-	err = f.Close()
-	if err != nil {
-		t.Fatalf("failed to close executable %s: %v", path, err)
-	}
-
-	// Brief sleep to ensure filesystem has fully released the file.
-	// This works around "text file busy" errors on some systems.
-	time.Sleep(10 * time.Millisecond)
-}
 
 func Test_runHook_Skips_When_Hook_Not_Present(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	var stdout, stderr bytes.Buffer
 
 	err := runHook(
 		context.Background(),
-		fsys,
 		dir, // repoRoot with no .wt/hooks
 		"post-create",
 		map[string]string{},
@@ -81,7 +43,6 @@ func Test_runHook_Returns_Error_When_Hook_Not_Executable(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create hook directory and non-executable hook
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -93,7 +54,7 @@ func Test_runHook_Returns_Error_When_Hook_Not_Executable(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "post-create")
 
-	err = os.WriteFile(hookPath, []byte("#!/bin/bash\necho hello"), 0o644) // Not executable
+	err = os.WriteFile(hookPath, []byte(bashShebang(t)+"\necho hello"), 0o644) // Not executable
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
 	}
@@ -102,7 +63,6 @@ func Test_runHook_Returns_Error_When_Hook_Not_Executable(t *testing.T) {
 
 	err = runHook(
 		context.Background(),
-		fsys,
 		dir,
 		"post-create",
 		map[string]string{},
@@ -128,7 +88,6 @@ func Test_runHook_Executes_Hook_Successfully(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create executable hook
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -140,7 +99,7 @@ func Test_runHook_Executes_Hook_Successfully(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "post-create")
 
-	writeExecutableFile(t, hookPath, []byte("#!/bin/bash\necho 'hook executed'"))
+	writeExecutableFile(t, hookPath, []byte(bashShebang(t)+"\necho 'hook executed'"))
 
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
@@ -150,7 +109,6 @@ func Test_runHook_Executes_Hook_Successfully(t *testing.T) {
 
 	err = runHook(
 		context.Background(),
-		fsys,
 		dir,
 		"post-create",
 		map[string]string{"PATH": os.Getenv("PATH")},
@@ -176,7 +134,6 @@ func Test_runHook_Returns_Error_When_Hook_Fails(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create hook that exits with error
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -188,7 +145,7 @@ func Test_runHook_Returns_Error_When_Hook_Fails(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "post-create")
 
-	writeExecutableFile(t, hookPath, []byte("#!/bin/bash\nexit 1"))
+	writeExecutableFile(t, hookPath, []byte(bashShebang(t)+"\nexit 1"))
 
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
@@ -198,7 +155,6 @@ func Test_runHook_Returns_Error_When_Hook_Fails(t *testing.T) {
 
 	err = runHook(
 		context.Background(),
-		fsys,
 		dir,
 		"post-create",
 		map[string]string{"PATH": os.Getenv("PATH")},
@@ -224,7 +180,6 @@ func Test_runHook_Sets_Environment_Variables(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create hook that prints env vars
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -235,7 +190,7 @@ func Test_runHook_Sets_Environment_Variables(t *testing.T) {
 	}
 
 	hookPath := filepath.Join(hookDir, "post-create")
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "ID=$WT_ID"
 echo "AGENT_ID=$WT_AGENT_ID"
 echo "NAME=$WT_NAME"
@@ -263,7 +218,6 @@ echo "REPO_ROOT=$WT_REPO_ROOT"
 
 	err = runHook(
 		context.Background(),
-		fsys,
 		dir,
 		"post-create",
 		map[string]string{"PATH": os.Getenv("PATH")},
@@ -303,7 +257,6 @@ func Test_runHook_Uses_WtPath_As_Working_Directory(t *testing.T) {
 
 	repoDir := t.TempDir()
 	wtPath := t.TempDir() // Simulated worktree path
-	fsys := fs.NewReal()
 
 	// Create hook that prints pwd
 	hookDir := filepath.Join(repoDir, ".wt", "hooks")
@@ -315,7 +268,7 @@ func Test_runHook_Uses_WtPath_As_Working_Directory(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "post-create")
 
-	writeExecutableFile(t, hookPath, []byte("#!/bin/bash\npwd"))
+	writeExecutableFile(t, hookPath, []byte(bashShebang(t)+"\npwd"))
 
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
@@ -325,7 +278,6 @@ func Test_runHook_Uses_WtPath_As_Working_Directory(t *testing.T) {
 
 	err = runHook(
 		context.Background(),
-		fsys,
 		repoDir,
 		"post-create",
 		map[string]string{"PATH": os.Getenv("PATH")},
@@ -399,7 +351,6 @@ func Test_HookRunner_RunPostCreate_Calls_Hook(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create post-create hook
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -411,7 +362,7 @@ func Test_HookRunner_RunPostCreate_Calls_Hook(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "post-create")
 
-	writeExecutableFile(t, hookPath, []byte("#!/bin/bash\necho post-create-ran"))
+	writeExecutableFile(t, hookPath, []byte(bashShebang(t)+"\necho post-create-ran"))
 
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
@@ -419,7 +370,7 @@ func Test_HookRunner_RunPostCreate_Calls_Hook(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	runner := NewHookRunner(fsys, dir, map[string]string{"PATH": os.Getenv("PATH")}, &stdout, &stderr)
+	runner := NewHookRunner(dir, map[string]string{"PATH": os.Getenv("PATH")}, &stdout, &stderr)
 
 	info := &WorktreeInfo{Name: "test", AgentID: "test-id", ID: 1, BaseBranch: "master"}
 
@@ -441,7 +392,6 @@ func Test_HookRunner_RunPreDelete_Calls_Hook(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create pre-delete hook
 	hookDir := filepath.Join(dir, ".wt", "hooks")
@@ -453,7 +403,7 @@ func Test_HookRunner_RunPreDelete_Calls_Hook(t *testing.T) {
 
 	hookPath := filepath.Join(hookDir, "pre-delete")
 
-	writeExecutableFile(t, hookPath, []byte("#!/bin/bash\necho pre-delete-ran"))
+	writeExecutableFile(t, hookPath, []byte(bashShebang(t)+"\necho pre-delete-ran"))
 
 	if err != nil {
 		t.Fatalf("failed to write hook: %v", err)
@@ -461,7 +411,7 @@ func Test_HookRunner_RunPreDelete_Calls_Hook(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	runner := NewHookRunner(fsys, dir, map[string]string{"PATH": os.Getenv("PATH")}, &stdout, &stderr)
+	runner := NewHookRunner(dir, map[string]string{"PATH": os.Getenv("PATH")}, &stdout, &stderr)
 
 	info := &WorktreeInfo{Name: "test", AgentID: "test-id", ID: 1, BaseBranch: "master"}
 
@@ -490,7 +440,7 @@ func Test_E2E_PostCreate_Hook_Receives_All_Environment_Variables(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create hook that outputs all WT_* variables to a file
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 cat > "$WT_PATH/hook-env.txt" << EOF
 WT_ID=$WT_ID
 WT_AGENT_ID=$WT_AGENT_ID
@@ -556,7 +506,7 @@ func Test_E2E_PreDelete_Hook_Receives_All_Environment_Variables(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create pre-delete hook that writes env to repo root (since worktree will be deleted)
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 cat > "$WT_REPO_ROOT/pre-delete-env.txt" << EOF
 WT_ID=$WT_ID
 WT_AGENT_ID=$WT_AGENT_ID
@@ -606,7 +556,7 @@ func Test_E2E_Hook_Working_Directory_Is_WT_PATH(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Hook that records pwd
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 pwd > "$WT_PATH/hook-pwd.txt"
 `
 	c.WriteExecutable(".wt/hooks/post-create", hookScript)
@@ -642,7 +592,7 @@ func Test_E2E_Hook_Can_Access_Worktree_Path(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Hook that creates a file in the worktree
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "hook was here" > "$WT_PATH/created-by-hook.txt"
 `
 	c.WriteExecutable(".wt/hooks/post-create", hookScript)
@@ -677,7 +627,7 @@ func Test_E2E_Hook_Can_Access_Repo_Root(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Hook that creates a file in the repo root
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "hook was here" > "$WT_REPO_ROOT/hook-marker.txt"
 `
 	c.WriteExecutable(".wt/hooks/post-create", hookScript)
@@ -713,7 +663,7 @@ func Test_E2E_Hook_Receives_Signal_On_Cancellation(t *testing.T) {
 	// 1. Writes 'started' immediately
 	// 2. Traps TERM signal and writes 'signal-received'
 	// 3. Sleeps forever (until killed)
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "started" > "$WT_REPO_ROOT/hook-started.txt"
 
 cleanup() {
@@ -786,7 +736,7 @@ func Test_E2E_Hook_Is_Killed_If_Ignores_Signal(t *testing.T) {
 
 	// Hook that ignores signals and tries to write after a long sleep.
 	// If SIGKILL works, the "survived" file will never be written.
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "started" > "$WT_REPO_ROOT/hook-started.txt"
 
 # Ignore all signals
@@ -854,7 +804,7 @@ func Test_E2E_PreDelete_Hook_Receives_Signal_On_Cancellation(t *testing.T) {
 	}
 
 	// Hook that traps signals and writes confirmation
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "started" > "$WT_REPO_ROOT/hook-started.txt"
 
 cleanup() {
@@ -931,7 +881,7 @@ func Test_E2E_PreDelete_Hook_Is_Killed_If_Ignores_Signal(t *testing.T) {
 	}
 
 	// Hook that ignores signals
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "started" > "$WT_REPO_ROOT/hook-started.txt"
 
 # Ignore all signals
@@ -977,4 +927,38 @@ echo "survived" > "$WT_REPO_ROOT/hook-survived.txt"
 	if c.FileExists("hook-survived.txt") {
 		t.Error("hook should have been killed before writing hook-survived.txt")
 	}
+}
+
+// writeExecutableFile writes an executable script, ensuring it's fully synced
+// to disk before returning. This avoids "text file busy" errors on exec.
+func writeExecutableFile(t *testing.T, path string, content []byte) {
+	t.Helper()
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatalf("failed to create executable %s: %v", path, err)
+	}
+
+	_, err = f.Write(content)
+	if err != nil {
+		_ = f.Close()
+
+		t.Fatalf("failed to write executable %s: %v", path, err)
+	}
+
+	err = f.Sync()
+	if err != nil {
+		_ = f.Close()
+
+		t.Fatalf("failed to sync executable %s: %v", path, err)
+	}
+
+	err = f.Close()
+	if err != nil {
+		t.Fatalf("failed to close executable %s: %v", path, err)
+	}
+
+	// Brief sleep to ensure filesystem has fully released the file.
+	// This works around "text file busy" errors on some systems.
+	time.Sleep(10 * time.Millisecond)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +27,9 @@ func NewCLITester(t *testing.T) *CLI {
 	return &CLI{
 		t:   t,
 		Dir: t.TempDir(),
-		Env: map[string]string{},
+		Env: map[string]string{
+			"PATH": os.Getenv("PATH"),
+		},
 	}
 }
 
@@ -38,7 +41,9 @@ func NewCLITesterAt(t *testing.T, dir string) *CLI {
 	return &CLI{
 		t:   t,
 		Dir: dir,
-		Env: map[string]string{},
+		Env: map[string]string{
+			"PATH": os.Getenv("PATH"),
+		},
 	}
 }
 
@@ -251,28 +256,6 @@ func (c *CLI) FileExistsAt(baseDir, relPath string) bool {
 	return err == nil
 }
 
-// stripANSI removes ANSI escape codes from a string.
-// Used to normalize output for comparison regardless of TTY state.
-func stripANSI(s string) string {
-	// Simple approach: remove sequences starting with ESC[ and ending with m
-	result := s
-	for {
-		start := strings.Index(result, "\033[")
-		if start == -1 {
-			break
-		}
-
-		end := strings.Index(result[start:], "m")
-		if end == -1 {
-			break
-		}
-
-		result = result[:start] + result[start+end+1:]
-	}
-
-	return result
-}
-
 // AssertContains fails the test if content doesn't contain substr.
 // Strips ANSI codes from content before comparison to handle TTY/non-TTY differences.
 func AssertContains(t *testing.T, content, substr string) {
@@ -293,33 +276,6 @@ func AssertNotContains(t *testing.T, content, substr string) {
 	if strings.Contains(cleaned, substr) {
 		t.Errorf("content should NOT contain %q\ncontent:\n%s", substr, content)
 	}
-}
-
-// extractPath extracts the path from wt create output.
-// Output format is:
-//
-//	Created worktree:
-//	  name:        swift-fox
-//	  ...
-//	  path:        /path/to/worktree
-//	  ...
-func extractPath(createOutput string) string {
-	return extractField(createOutput, "path")
-}
-
-// extractField extracts any field from wt create/info output.
-// Returns empty string if field not found.
-func extractField(output, field string) string {
-	prefix := field + ":"
-
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if after, ok := strings.CutPrefix(line, prefix); ok {
-			return strings.TrimSpace(after)
-		}
-	}
-
-	return ""
 }
 
 func Test_ExtractPath_Returns_Path_From_Create_Output(t *testing.T) {
@@ -446,4 +402,67 @@ created:     2025-01-04T10:30:00Z`
 			t.Errorf("extractField(%s) = %q, want %q", tc.field, got, tc.want)
 		}
 	}
+}
+
+// bashShebang returns a #!<path> shebang line pointing to bash on PATH so
+// dynamically written test scripts work on Ubuntu, NixOS, and inside Nix builds
+// where /bin/bash does not exist.
+func bashShebang(t *testing.T) string {
+	t.Helper()
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found in PATH")
+	}
+
+	return "#!" + bashPath
+}
+
+// stripANSI removes ANSI escape codes from a string.
+// Used to normalize output for comparison regardless of TTY state.
+func stripANSI(s string) string {
+	// Simple approach: remove sequences starting with ESC[ and ending with m
+	result := s
+	for {
+		start := strings.Index(result, "\033[")
+		if start == -1 {
+			break
+		}
+
+		end := strings.Index(result[start:], "m")
+		if end == -1 {
+			break
+		}
+
+		result = result[:start] + result[start+end+1:]
+	}
+
+	return result
+}
+
+// extractPath extracts the path from wt create output.
+// Output format is:
+//
+//	Created worktree:
+//	  name:        swift-fox
+//	  ...
+//	  path:        /path/to/worktree
+//	  ...
+func extractPath(createOutput string) string {
+	return extractField(createOutput, "path")
+}
+
+// extractField extracts any field from wt create/info output.
+// Returns empty string if field not found.
+func extractField(output, field string) string {
+	prefix := field + ":"
+
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if after, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSpace(after)
+		}
+	}
+
+	return ""
 }

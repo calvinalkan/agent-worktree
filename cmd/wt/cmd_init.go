@@ -73,7 +73,7 @@ const bashInitScript = `wt() {
   for arg in "$@"; do
     if $skip_next; then
       skip_next=false
-      ((pos++))
+      pos=$((pos + 1))
       continue
     fi
     case "$arg" in
@@ -99,7 +99,7 @@ const bashInitScript = `wt() {
         fi
         ;;
     esac
-    ((pos++))
+    pos=$((pos + 1))
   done
 
   if [[ "$cmd" == "switch" ]]; then
@@ -110,18 +110,16 @@ const bashInitScript = `wt() {
     fi
     local global_flags=("${@:1:$cmd_pos}")
     local dir
-    if dir="$(command wt "${global_flags[@]}" info "$identifier" --field path 2>&1)"; then
+    if dir="$(command wt "${global_flags[@]}" info "$identifier" --field path)"; then
       cd "$dir" || return 1
     else
-      echo "$dir" >&2
       return 1
     fi
   elif [[ "$cmd" == "create" && "$has_switch" == "true" ]]; then
     local dir
-    if dir="$(command wt "$@" 2>&1)"; then
+    if dir="$(command wt "$@")"; then
       cd "$dir" || return 1
     else
-      echo "$dir" >&2
       return 1
     fi
   else

@@ -10,8 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 func Test_Create_Returns_Error_When_Not_In_Git_Repo(t *testing.T) {
@@ -107,9 +105,7 @@ func Test_Create_Creates_Worktree_Directory_And_Metadata(t *testing.T) {
 	}
 
 	// Verify metadata content
-	fsys := fs.NewReal()
-
-	info, err := readWorktreeInfo(fsys, wtPath)
+	info, err := readWorktreeInfo(wtPath)
 	if err != nil {
 		t.Fatalf("failed to read worktree info: %v", err)
 	}
@@ -290,7 +286,7 @@ func Test_Create_Runs_Post_Create_Hook(t *testing.T) {
 	initRealGitRepo(t, cli.Dir)
 
 	// Create a post-create hook that writes a marker file
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "hook ran with WT_NAME=$WT_NAME" > "$WT_PATH/hook-marker.txt"
 `
 	cli.WriteExecutable(".wt/hooks/post-create", hookScript)
@@ -322,7 +318,7 @@ func Test_Create_Rollback_On_Hook_Failure(t *testing.T) {
 	initRealGitRepo(t, cli.Dir)
 
 	// Create a post-create hook that fails
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 exit 1
 `
 	cli.WriteExecutable(".wt/hooks/post-create", hookScript)
@@ -358,7 +354,7 @@ func Test_Create_Returns_Error_When_Hook_Not_Executable(t *testing.T) {
 	initRealGitRepo(t, cli.Dir)
 
 	// Create a post-create hook that is NOT executable
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "should not run"
 `
 	cli.WriteFile(".wt/hooks/post-create", hookScript)
@@ -382,7 +378,7 @@ func Test_Create_Hook_Receives_Environment_Variables(t *testing.T) {
 	initRealGitRepo(t, cli.Dir)
 
 	// Create a hook that dumps all WT_* environment variables
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 {
     echo "WT_ID=$WT_ID"
     echo "WT_AGENT_ID=$WT_AGENT_ID"
@@ -539,9 +535,8 @@ func Test_Create_Metadata_Has_Valid_Timestamp(t *testing.T) {
 
 	// Read and parse the metadata
 	wtPath := filepath.Join(cli.Dir, "worktrees", "timestamp-test")
-	fsys := fs.NewReal()
 
-	info, err := readWorktreeInfo(fsys, wtPath)
+	info, err := readWorktreeInfo(wtPath)
 	if err != nil {
 		t.Fatalf("failed to read worktree info: %v", err)
 	}
@@ -1007,7 +1002,7 @@ func Test_Create_Rollback_On_Hook_Failure_Shows_Only_Hook_Error_When_Rollback_Su
 	initRealGitRepo(t, cli.Dir)
 
 	// Create a post-create hook that fails
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "hook failed deliberately" >&2
 exit 1
 `
@@ -1043,7 +1038,7 @@ func Test_Create_Rollback_On_Hook_Failure_Includes_Rollback_Errors_When_Rollback
 	// Create a post-create hook that:
 	// 1. Makes .git/worktrees unreadable so git worktree remove will fail
 	// 2. Exits with error
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 chmod 000 "$WT_REPO_ROOT/.git/worktrees"
 exit 1
 `
@@ -1077,7 +1072,7 @@ func Test_Create_Rollback_Includes_Both_Errors_When_Both_Operations_Fail(t *test
 	// 1. Makes .git/worktrees unreadable (worktree remove fails)
 	// 2. Makes .git/refs/heads unreadable (branch delete fails)
 	// 3. Exits with error
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 chmod 000 "$WT_REPO_ROOT/.git/worktrees"
 chmod 000 "$WT_REPO_ROOT/.git/refs/heads"
 exit 1
@@ -1442,7 +1437,7 @@ func Test_Create_Lock_Released_After_Metadata_Written(t *testing.T) {
 	// Create a hook that verifies the lock file is NOT held by checking
 	// if we can acquire it ourselves with flock.
 	// If lock is still held, flock with LOCK_NB will fail immediately.
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 # Try to acquire lock with non-blocking mode
 # If lock is already held, this will fail immediately
 exec 200>"$WT_REPO_ROOT/.git/wt.lock"
@@ -1477,7 +1472,7 @@ func Test_Create_Concurrent_Create_During_Hook_Execution(t *testing.T) {
 	cli.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create a hook that sleeps for 2 seconds and records its start time
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "hook started for $WT_NAME at $(date +%s)" >> "$WT_REPO_ROOT/hook-log.txt"
 sleep 2
 echo "hook finished for $WT_NAME at $(date +%s)" >> "$WT_REPO_ROOT/hook-log.txt"
@@ -2112,4 +2107,218 @@ func Test_Create_Help_Shows_Switch_Flag(t *testing.T) {
 
 	AssertContains(t, stdout, "--switch")
 	AssertContains(t, stdout, "-s")
+}
+
+func Test_Create_Copies_Untracked_Artifacts_When_Copy_Is_Configured(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+
+	cli.WriteFile(".gitignore", "node_modules/\n.env\nworktrees/\n")
+	cli.WriteFile(".wt/config.json", `{"base": "worktrees", "copy": ["node_modules", ".env", "missing-optional"]}`)
+
+	cmd := testGitCmdInDir(cli.Dir, "add", ".gitignore", ".wt/config.json")
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+
+	cmd = testGitCmdInDir(cli.Dir, "commit", "-m", "Add gitignore and wt config")
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git commit failed: %v\n%s", err, out)
+	}
+
+	cli.WriteFile(".env", "API_KEY=dev-secret\n")
+	cli.WriteExecutable("node_modules/pkg/bin.sh", "#!/bin/sh\necho ok\n")
+
+	binLinkDir := filepath.Join(cli.Dir, "node_modules", ".bin")
+
+	err = os.MkdirAll(binLinkDir, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir .bin failed: %v", err)
+	}
+
+	err = os.Symlink("../pkg/bin.sh", filepath.Join(binLinkDir, "pkg-bin"))
+	if err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+
+	stdout, stderr, code := cli.Run("create", "--name", "cow-wt")
+	if code != 0 {
+		t.Fatalf("wt create failed (code %d):\n%s", code, stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	gotEnv := cli.ReadFile("worktrees/cow-wt/.env")
+	if gotEnv != "API_KEY=dev-secret\n" {
+		t.Errorf("expected .env copied, got %q", gotEnv)
+	}
+
+	copiedBin := filepath.Join(wtPath, "node_modules", "pkg", "bin.sh")
+
+	binInfo, err := os.Lstat(copiedBin)
+	if err != nil {
+		t.Fatalf("stat copied bin.sh failed: %v", err)
+	}
+
+	if binInfo.Mode().Perm()&0o111 == 0 {
+		t.Errorf("expected executable bit on copied bin.sh, got %v", binInfo.Mode())
+	}
+
+	copiedLink := filepath.Join(wtPath, "node_modules", ".bin", "pkg-bin")
+
+	linkInfo, err := os.Lstat(copiedLink)
+	if err != nil {
+		t.Fatalf("lstat copied symlink failed: %v", err)
+	}
+
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("expected symlink preserved in worktree, got %v", linkInfo.Mode())
+	}
+
+	dirty, err := newTestGit().IsDirty(t.Context(), wtPath)
+	if err != nil {
+		t.Fatalf("IsDirty failed: %v", err)
+	}
+
+	if dirty {
+		t.Error("expected new worktree git status to remain clean after copying gitignored paths")
+	}
+
+	// Mutating copied .env inside worktree must not alter main repo .env.
+	err = os.WriteFile(filepath.Join(wtPath, ".env"), []byte("API_KEY=worktree-override\n"), 0o644)
+	if err != nil {
+		t.Fatalf("write worktree .env failed: %v", err)
+	}
+
+	if gotMain := cli.ReadFile(".env"); gotMain != "API_KEY=dev-secret\n" {
+		t.Errorf("main repo .env was mutated by worktree edit: %q", gotMain)
+	}
+}
+
+func Test_Create_Skips_Configured_Copy_When_No_Copy_Flag_Is_Set(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+
+	cli.WriteFile(".gitignore", ".env\nworktrees/\n")
+	cli.WriteFile(".wt/config.json", `{"base": "worktrees", "copy": [".env"]}`)
+	cli.WriteFile(".env", "SECRET=1\n")
+
+	stdout, stderr, code := cli.Run("create", "--name", "nocopy-wt", "--no-copy")
+	if code != 0 {
+		t.Fatalf("wt create --no-copy failed (code %d):\n%s", code, stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	_, err := os.Stat(filepath.Join(wtPath, ".env"))
+	if !os.IsNotExist(err) {
+		t.Errorf("expected .env not to be copied when --no-copy is passed, stat err: %v", err)
+	}
+}
+
+func Test_Create_With_Changes_Preserves_Modes_And_Symlinks_When_Run_From_Subdirectory(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	subDir := filepath.Join(cli.Dir, "cmd", "sub")
+
+	err := os.MkdirAll(subDir, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir subdir failed: %v", err)
+	}
+
+	cli.WriteExecutable("scripts/run.sh", "#!/bin/sh\necho changed\n")
+
+	err = os.Symlink("run.sh", filepath.Join(cli.Dir, "scripts", "latest.sh"))
+	if err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+
+	stdout, stderr, code := cli.RunInDir(subDir, "--config", filepath.Join(cli.Dir, "config.json"), "create", "--name", "from-subdir", "--with-changes")
+	if code != 0 {
+		t.Fatalf("create --with-changes from subdir failed (code %d):\n%s", code, stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	scriptInfo, err := os.Lstat(filepath.Join(wtPath, "scripts", "run.sh"))
+	if err != nil {
+		t.Fatalf("expected scripts/run.sh copied when invoked from subdir: %v", err)
+	}
+
+	if scriptInfo.Mode().Perm()&0o111 == 0 {
+		t.Errorf("expected executable mode preserved by --with-changes, got %v", scriptInfo.Mode())
+	}
+
+	linkInfo, err := os.Lstat(filepath.Join(wtPath, "scripts", "latest.sh"))
+	if err != nil {
+		t.Fatalf("expected symlink copied by --with-changes: %v", err)
+	}
+
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("expected symlink preserved by --with-changes, got %v", linkInfo.Mode())
+	}
+}
+
+func Test_Create_Keeps_Stdout_Clean_When_PostCreate_Hook_Writes_Output(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+	cli.WriteExecutable(".wt/hooks/post-create", "#!/bin/sh\necho 'installing packages...'\n")
+
+	// 1. --json stdout must remain valid JSON even when post-create writes to stdout.
+	jsonStdout, jsonStderr, code := cli.Run("--config", "config.json", "create", "--name", "json-hook-wt", "--json")
+	if code != 0 {
+		t.Fatalf("create --json failed (code %d):\n%s", code, jsonStderr)
+	}
+
+	var parsed jsonCreateOutput
+
+	err := json.Unmarshal([]byte(jsonStdout), &parsed)
+	if err != nil {
+		t.Fatalf("expected pure JSON on stdout when hook writes output, unmarshal err: %v\nstdout:\n%s", err, jsonStdout)
+	}
+
+	AssertContains(t, jsonStderr, "hook(post-create): installing packages...")
+
+	// 2. --switch stdout must be strictly the worktree path on a single line.
+	swStdout, swStderr, code := cli.Run("--config", "config.json", "create", "--name", "switch-hook-wt", "-s")
+	if code != 0 {
+		t.Fatalf("create -s failed (code %d):\n%s", code, swStderr)
+	}
+
+	expectedPath := filepath.Join(cli.Dir, "worktrees", "switch-hook-wt")
+	if strings.TrimSpace(swStdout) != expectedPath {
+		t.Errorf("expected -s stdout to be exact path %q, got %q", expectedPath, swStdout)
+	}
+
+	AssertContains(t, swStderr, "hook(post-create): installing packages...")
+}
+
+func Test_Create_Returns_Error_When_Name_Contains_Slash(t *testing.T) {
+	t.Parallel()
+
+	cli := NewCLITester(t)
+	initRealGitRepo(t, cli.Dir)
+	cli.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	_, stderr, code := cli.Run("--config", "config.json", "create", "--name", "feat/auth")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 for slashed worktree name, got %d", code)
+	}
+
+	AssertContains(t, stderr, "invalid worktree name")
 }

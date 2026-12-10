@@ -11,35 +11,6 @@ import (
 	"testing"
 )
 
-// initRepoWithConfig initializes a git repo and commits the config.json file
-// so the repo stays clean for merge tests.
-func initRepoWithConfig(t *testing.T, c *CLI) {
-	t.Helper()
-
-	initRealGitRepo(t, c.Dir)
-	c.WriteFile("config.json", `{"base": "worktrees"}`)
-	gitCommitFile(t, c.Dir, "config.json")
-}
-
-// gitCommitFile commits a file that already exists in the directory.
-func gitCommitFile(t *testing.T, dir, filename string) {
-	t.Helper()
-
-	cmd := testGitCmdInDir(dir, "add", filename)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git add failed: %v\n%s", err, out)
-	}
-
-	cmd = testGitCmdInDir(dir, "commit", "-m", "Add "+filename)
-
-	out, err = cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git commit failed: %v\n%s", err, out)
-	}
-}
-
 func Test_Merge_Returns_Error_When_Not_In_Worktree(t *testing.T) {
 	t.Parallel()
 
@@ -52,7 +23,7 @@ func Test_Merge_Returns_Error_When_Not_In_Worktree(t *testing.T) {
 		t.Errorf("expected exit code 1, got %d", code)
 	}
 
-	AssertContains(t, stderr, "not a wt-managed worktree")
+	AssertContains(t, stderr, "not a worktree")
 }
 
 func Test_Merge_Returns_Error_When_Target_Branch_Not_Exist(t *testing.T) {
@@ -411,7 +382,7 @@ func Test_Merge_Runs_PreDelete_Hook(t *testing.T) {
 
 	// Create hook that writes a marker file
 	hookMarker := filepath.Join(c.Dir, "hook-ran.txt")
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "WT_NAME=$WT_NAME" > "` + hookMarker + `"
 `
 	c.WriteExecutable(".wt/hooks/pre-delete", hookScript)
@@ -562,18 +533,20 @@ func Test_Merge_Concurrent_Multiple_Worktrees(t *testing.T) {
 	errs := make([]error, n)
 
 	for i := range n {
+		wtName := "feature-" + string(rune('a'+i))
+
 		wg.Add(1)
 
-		go func(idx int) {
+		go func(idx int, name string) {
 			defer wg.Done()
 
 			wt := NewCLITesterAt(t, wtPaths[idx])
 			_, stderr, code := wt.Run("--config", "../config.json", "merge")
 
 			if code != 0 {
-				errs[idx] = &testError{msg: "feature-" + string(rune('a'+idx)) + ": " + stderr}
+				errs[idx] = &testError{msg: name + ": " + stderr}
 			}
-		}(i)
+		}(i, wtName)
 	}
 
 	wg.Wait()
@@ -888,6 +861,9 @@ func Test_Merge_Includes_Merge_In_Global_Commands(t *testing.T) {
 // testBinaryOnce ensures we only build the test binary once.
 var testBinaryOnce sync.Once
 
+// testBinaryDir holds the temporary directory containing testBinaryPath.
+var testBinaryDir string
+
 // testBinaryPath is the path to the built test binary.
 var testBinaryPath string
 
@@ -897,38 +873,82 @@ var errTestBinaryBuild error
 // errBuildFailed is the sentinel error for build failures.
 var errBuildFailed = errors.New("failed to build test binary")
 
-// buildTestBinary builds the wt binary for testing. Safe to call multiple times.
-func buildTestBinary(t *testing.T) string {
-	t.Helper()
+func TestMain(m *testing.M) {
+	code := m.Run()
 
+	if testBinaryDir != "" {
+		_ = os.RemoveAll(testBinaryDir)
+	}
+
+	os.Exit(code)
+}
+
+// findGoModuleRoot walks upward from the current directory to locate go.mod.
+// Works both in git checkouts and in hermetic Nix build sandboxes without .git.
+func findGoModuleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("getwd: %w", err)
+	}
+
+	for {
+		_, statErr := os.Stat(filepath.Join(dir, "go.mod"))
+		if statErr == nil {
+			return dir, nil
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("%w: go.mod not found above %s", errBuildFailed, dir)
+		}
+
+		dir = parent
+	}
+}
+
+// ensureTestBinary builds the wt binary once into a temporary directory shared
+// across parallel subprocess tests.
+func ensureTestBinary() (string, error) {
 	testBinaryOnce.Do(func() {
-		// Get the module root
-		gitCmd := testGitCmd("rev-parse", "--show-toplevel")
+		moduleRoot, err := findGoModuleRoot()
+		if err != nil {
+			errTestBinaryBuild = err
 
-		out, err := gitCmd.Output()
+			return
+		}
+
+		binDir, err := os.MkdirTemp("", "wt-test-bin-*")
 		if err != nil {
 			errTestBinaryBuild = fmt.Errorf("%w: %w", errBuildFailed, err)
 
 			return
 		}
 
-		repoRoot := strings.TrimSpace(string(out))
-		testBinaryPath = filepath.Join(repoRoot, "wt-test-binary")
+		testBinaryDir = binDir
+		testBinaryPath = filepath.Join(binDir, "wt")
 
 		buildCmd := exec.Command("go", "build", "-o", testBinaryPath, "./cmd/wt")
-		buildCmd.Dir = repoRoot
+		buildCmd.Dir = moduleRoot
 
 		buildOutput, buildErr := buildCmd.CombinedOutput()
 		if buildErr != nil {
-			errTestBinaryBuild = fmt.Errorf("%w: %s", errBuildFailed, string(buildOutput))
+			errTestBinaryBuild = fmt.Errorf("%w: %w: %s", errBuildFailed, buildErr, string(buildOutput))
 		}
 	})
 
-	if errTestBinaryBuild != nil {
-		t.Fatalf("failed to build test binary: %v", errTestBinaryBuild)
+	return testBinaryPath, errTestBinaryBuild
+}
+
+// buildTestBinary returns the shared wt binary path for subprocess tests.
+func buildTestBinary(t *testing.T) string {
+	t.Helper()
+
+	binPath, err := ensureTestBinary()
+	if err != nil {
+		t.Fatalf("failed to build test binary: %v", err)
 	}
 
-	return testBinaryPath
+	return binPath
 }
 
 // runWtFromDir runs the wt binary from a specific directory using a subprocess.
@@ -998,8 +1018,12 @@ func Test_Merge_From_Inside_Worktree_Without_Keep_Fails(t *testing.T) {
 	AssertContains(t, stderr, "current directory is inside the worktree")
 	AssertContains(t, stderr, "--keep")
 	AssertContains(t, stderr, "wt merge --keep")
-	AssertContains(t, stderr, "wt remove")
-	AssertContains(t, stderr, "wt merge -C")
+	AssertContains(t, stderr, "wt remove feature-branch --with-branch")
+	AssertContains(t, stderr, "wt merge feature-branch")
+
+	if strings.Count(stderr, "error:") > 1 {
+		t.Errorf("unexpected duplicate error prefix in stderr: %s", stderr)
+	}
 
 	// Verify worktree still exists (nothing was deleted)
 	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
@@ -1096,11 +1120,10 @@ func Test_Merge_From_Outside_Worktree_Without_Keep_Succeeds(t *testing.T) {
 	}
 }
 
-// Test_Merge_From_Subdirectory_Inside_Worktree_Fails_Early verifies that
-// running wt merge from a subdirectory inside the worktree fails because
-// readWorktreeInfo expects to be at the worktree root. This is existing behavior,
-// not related to the inside-worktree check, but we test it to document the behavior.
-func Test_Merge_From_Subdirectory_Inside_Worktree_Fails_Early(t *testing.T) {
+// Test_Merge_Fails_When_Running_From_Subdirectory_Inside_Worktree_Without_Keep
+// verifies that running wt merge from a subdirectory inside the worktree
+// resolves the enclosing worktree and triggers the inside-worktree deletion guard.
+func Test_Merge_Fails_When_Running_From_Subdirectory_Inside_Worktree_Without_Keep(t *testing.T) {
 	t.Parallel()
 
 	c := NewCLITester(t)
@@ -1126,19 +1149,134 @@ func Test_Merge_From_Subdirectory_Inside_Worktree_Fails_Early(t *testing.T) {
 	gitCommitInDir(t, wtPath, "src/pkg/main.go", "package main", "Add main.go")
 
 	// Run merge FROM INSIDE a subdirectory of the worktree using subprocess
-	// This fails early because readWorktreeInfo expects to be at worktree root
 	stdout, stderr, code = runWtFromDir(t, subDir, "--config", "../../../config.json", "merge")
 
 	if code != 1 {
 		t.Errorf("expected exit code 1, got %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 
-	// Should fail with "not a wt-managed worktree" because .wt/worktree.json
-	// isn't found from the subdirectory
-	AssertContains(t, stderr, "not a wt-managed worktree")
+	AssertContains(t, stderr, "cannot delete worktree while running from inside it")
+	AssertContains(t, stderr, "wt merge feature-branch")
 
 	// Verify worktree still exists
 	if !c.FileExists("worktrees/feature-branch/.wt/worktree.json") {
 		t.Error("worktree should still exist - merge should have failed early")
+	}
+}
+
+func Test_Merge_Merges_Worktree_When_Identifier_Is_Provided_From_Main_Repo(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	stdout1, stderr, code := c.Run("--config", "config.json", "create", "--name", "by-name-feature")
+	if code != 0 {
+		t.Fatalf("create 1 failed: %s", stderr)
+	}
+
+	wtPath1 := extractPath(stdout1)
+	gitCommitInDir(t, wtPath1, "by-name.txt", "from by-name", "Add by-name.txt")
+
+	_, stderr, code = c.Run("--config", "config.json", "merge", "by-name-feature")
+	if code != 0 {
+		t.Fatalf("wt merge <name> from main repo failed (code %d):\n%s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "Merged by-name-feature into master")
+	AssertContains(t, stderr, "Removed worktree:")
+
+	if !gitBranchContainsFile(t, c.Dir, "master", "by-name.txt") {
+		t.Error("expected by-name.txt on master after merge by name")
+	}
+
+	if c.FileExists("worktrees/by-name-feature") {
+		t.Error("expected worktree directory to be removed")
+	}
+
+	// Create a second worktree (gets numeric ID 1 since first was removed) and merge by numeric ID.
+	stdout2, stderr, code := c.Run("--config", "config.json", "create", "--name", "by-id-feature")
+	if code != 0 {
+		t.Fatalf("create 2 failed: %s", stderr)
+	}
+
+	wtPath2 := extractPath(stdout2)
+	gitCommitInDir(t, wtPath2, "by-id.txt", "from by-id", "Add by-id.txt")
+
+	_, stderr, code = c.Run("--config", "config.json", "merge", "1")
+	if code != 0 {
+		t.Fatalf("wt merge <id> from main repo failed (code %d):\n%s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "Merged by-id-feature into master")
+
+	if !gitBranchContainsFile(t, c.Dir, "master", "by-id.txt") {
+		t.Error("expected by-id.txt on master after merge by numeric id")
+	}
+}
+
+func Test_Merge_Succeeds_When_Cwd_Is_Worktree_Subdirectory(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRepoWithConfig(t, c)
+
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "subdir-merge")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+	subDir := filepath.Join(wtPath, "nested", "dir")
+
+	err := os.MkdirAll(subDir, 0o750)
+	if err != nil {
+		t.Fatalf("mkdir subdir failed: %v", err)
+	}
+
+	gitCommitInDir(t, wtPath, "nested/dir/app.go", "package app", "Add app.go")
+
+	_, stderr, code = c.RunInDir(subDir, "--config", filepath.Join(c.Dir, "config.json"), "merge")
+	if code != 0 {
+		t.Fatalf("merge with -C <worktree/subdir> failed (code %d):\n%s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "Merged subdir-merge into master")
+
+	if !gitBranchContainsFile(t, c.Dir, "master", "nested/dir/app.go") {
+		t.Error("expected nested/dir/app.go on master")
+	}
+
+	if c.FileExists("worktrees/subdir-merge") {
+		t.Error("expected worktree root (not just subdir) to be removed")
+	}
+}
+
+// initRepoWithConfig initializes a git repo and commits the config.json file
+// so the repo stays clean for merge tests.
+func initRepoWithConfig(t *testing.T, c *CLI) {
+	t.Helper()
+
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+	gitCommitFile(t, c.Dir, "config.json")
+}
+
+// gitCommitFile commits a file that already exists in the directory.
+func gitCommitFile(t *testing.T, dir, filename string) {
+	t.Helper()
+
+	cmd := testGitCmdInDir(dir, "add", filename)
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+
+	cmd = testGitCmdInDir(dir, "commit", "-m", "Add "+filename)
+
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git commit failed: %v\n%s", err, out)
 	}
 }

@@ -167,10 +167,10 @@ func Test_Workflow_With_Hooks_Execute_In_Order(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Setup hooks that log to a file
-	postCreateHook := `#!/bin/bash
+	postCreateHook := bashShebang(t) + `
 echo "CREATED: $WT_NAME" >> "$WT_REPO_ROOT/hook-log.txt"
 `
-	preDeleteHook := `#!/bin/bash
+	preDeleteHook := bashShebang(t) + `
 echo "DELETING: $WT_NAME" >> "$WT_REPO_ROOT/hook-log.txt"
 `
 

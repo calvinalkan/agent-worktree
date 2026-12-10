@@ -5,10 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 const testBaseBranchMain = "master"
@@ -17,7 +16,6 @@ func Test_writeWorktreeInfo_Creates_Wt_Directory_And_Json_File(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	info := WorktreeInfo{
 		Name:       "test-worktree",
@@ -27,7 +25,7 @@ func Test_writeWorktreeInfo_Creates_Wt_Directory_And_Json_File(t *testing.T) {
 		Created:    time.Date(2025, 1, 7, 16, 30, 0, 0, time.UTC),
 	}
 
-	err := writeWorktreeInfo(fsys, dir, &info)
+	err := writeWorktreeInfo(dir, &info)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -57,7 +55,6 @@ func Test_writeWorktreeInfo_Writes_Valid_Json(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	created := time.Date(2025, 1, 7, 16, 30, 0, 0, time.UTC)
 	info := WorktreeInfo{
@@ -68,7 +65,7 @@ func Test_writeWorktreeInfo_Writes_Valid_Json(t *testing.T) {
 		Created:    created,
 	}
 
-	err := writeWorktreeInfo(fsys, dir, &info)
+	err := writeWorktreeInfo(dir, &info)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -109,7 +106,6 @@ func Test_readWorktreeInfo_Reads_Valid_Json(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create .wt directory and write JSON manually
 	wtDir := filepath.Join(dir, ".wt")
@@ -134,7 +130,7 @@ func Test_readWorktreeInfo_Reads_Valid_Json(t *testing.T) {
 		t.Fatalf("failed to write worktree.json: %v", err)
 	}
 
-	info, err := readWorktreeInfo(fsys, dir)
+	info, err := readWorktreeInfo(dir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -165,9 +161,8 @@ func Test_readWorktreeInfo_Returns_Error_When_File_Not_Exists(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
-	_, err := readWorktreeInfo(fsys, dir)
+	_, err := readWorktreeInfo(dir)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -182,7 +177,6 @@ func Test_readWorktreeInfo_Returns_Error_When_Invalid_Json(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create .wt directory and write invalid JSON
 	wtDir := filepath.Join(dir, ".wt")
@@ -199,7 +193,7 @@ func Test_readWorktreeInfo_Returns_Error_When_Invalid_Json(t *testing.T) {
 		t.Fatalf("failed to write worktree.json: %v", err)
 	}
 
-	_, err = readWorktreeInfo(fsys, dir)
+	_, err = readWorktreeInfo(dir)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
 	}
@@ -213,7 +207,6 @@ func Test_writeWorktreeInfo_And_readWorktreeInfo_Roundtrip(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	created := time.Date(2025, 1, 7, 10, 30, 0, 0, time.UTC)
 	original := WorktreeInfo{
@@ -224,12 +217,12 @@ func Test_writeWorktreeInfo_And_readWorktreeInfo_Roundtrip(t *testing.T) {
 		Created:    created,
 	}
 
-	err := writeWorktreeInfo(fsys, dir, &original)
+	err := writeWorktreeInfo(dir, &original)
 	if err != nil {
 		t.Fatalf("writeWorktreeInfo failed: %v", err)
 	}
 
-	read, err := readWorktreeInfo(fsys, dir)
+	read, err := readWorktreeInfo(dir)
 	if err != nil {
 		t.Fatalf("readWorktreeInfo failed: %v", err)
 	}
@@ -259,11 +252,10 @@ func Test_findWorktrees_Returns_Empty_When_Dir_Not_Exists(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	searchDir := filepath.Join(dir, "nonexistent")
 
-	worktrees, err := findWorktrees(fsys, searchDir)
+	worktrees, err := findWorktrees(searchDir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -277,9 +269,8 @@ func Test_findWorktrees_Returns_Empty_When_Dir_Empty(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
-	worktrees, err := findWorktrees(fsys, dir)
+	worktrees, err := findWorktrees(dir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -293,7 +284,6 @@ func Test_findWorktrees_Finds_Managed_Worktrees(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create two worktrees with metadata
 	wt1Path := filepath.Join(dir, "wt-1")
@@ -311,7 +301,7 @@ func Test_findWorktrees_Finds_Managed_Worktrees(t *testing.T) {
 		Created:    time.Date(2025, 1, 5, 10, 0, 0, 0, time.UTC),
 	}
 
-	err = writeWorktreeInfo(fsys, wt1Path, &wt1Info)
+	err = writeWorktreeInfo(wt1Path, &wt1Info)
 	if err != nil {
 		t.Fatalf("failed to write wt-1 info: %v", err)
 	}
@@ -331,12 +321,12 @@ func Test_findWorktrees_Finds_Managed_Worktrees(t *testing.T) {
 		Created:    time.Date(2025, 1, 6, 12, 0, 0, 0, time.UTC),
 	}
 
-	err = writeWorktreeInfo(fsys, wt2Path, &wt2Info)
+	err = writeWorktreeInfo(wt2Path, &wt2Info)
 	if err != nil {
 		t.Fatalf("failed to write wt-2 info: %v", err)
 	}
 
-	worktrees, err := findWorktrees(fsys, dir)
+	worktrees, err := findWorktrees(dir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -372,7 +362,6 @@ func Test_findWorktrees_Skips_Non_Managed_Directories(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create one managed worktree
 	wtPath := filepath.Join(dir, "managed")
@@ -390,7 +379,7 @@ func Test_findWorktrees_Skips_Non_Managed_Directories(t *testing.T) {
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &wtInfo)
+	err = writeWorktreeInfo(wtPath, &wtInfo)
 	if err != nil {
 		t.Fatalf("failed to write managed info: %v", err)
 	}
@@ -411,7 +400,7 @@ func Test_findWorktrees_Skips_Non_Managed_Directories(t *testing.T) {
 		t.Fatalf("failed to create regular file: %v", err)
 	}
 
-	worktrees, err := findWorktrees(fsys, dir)
+	worktrees, err := findWorktrees(dir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -429,7 +418,6 @@ func Test_findWorktrees_Handles_Mixed_Content(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create a directory with .wt but invalid JSON
 	invalidPath := filepath.Join(dir, "invalid")
@@ -461,13 +449,13 @@ func Test_findWorktrees_Handles_Mixed_Content(t *testing.T) {
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, validPath, &validInfo)
+	err = writeWorktreeInfo(validPath, &validInfo)
 	if err != nil {
 		t.Fatalf("failed to write valid info: %v", err)
 	}
 
 	// findWorktrees should skip the invalid one and return the valid one
-	worktrees, err := findWorktrees(fsys, dir)
+	worktrees, err := findWorktrees(dir)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -486,7 +474,6 @@ func Test_writeWorktreeInfo_Returns_Error_When_Cannot_Create_Directory(t *testin
 
 	// Try to write to a path that's actually a file
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create a file where we would normally create .wt directory
 	wtPath := filepath.Join(dir, "worktree")
@@ -511,7 +498,7 @@ func Test_writeWorktreeInfo_Returns_Error_When_Cannot_Create_Directory(t *testin
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &info)
+	err = writeWorktreeInfo(wtPath, &info)
 	if err == nil {
 		t.Error("expected error when .wt is a file, got nil")
 	}
@@ -521,10 +508,9 @@ func Test_readWorktreeInfo_Returns_ErrNotWtWorktree_When_Missing(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Directory exists but no worktree.json
-	_, err := readWorktreeInfo(fsys, dir)
+	_, err := readWorktreeInfo(dir)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -532,5 +518,150 @@ func Test_readWorktreeInfo_Returns_ErrNotWtWorktree_When_Missing(t *testing.T) {
 	// The error should be ErrNotWtWorktree for missing file
 	if !errors.Is(err, ErrNotWtWorktree) {
 		t.Errorf("expected ErrNotWtWorktree, got: %v", err)
+	}
+}
+
+func Test_AcquireRepoLock_Fails_Fast_When_Filesystem_Is_ReadOnly(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "wt-merge.lock")
+
+	// Verify real fs.Locker fails immediately (without waiting for the 5s timeout)
+	// when opening the lock file fails due to directory permissions.
+	err := os.Chmod(dir, 0o500)
+	if err != nil {
+		t.Fatalf("chmod dir failed: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o750)
+	})
+
+	start := time.Now()
+
+	_, lockErr := acquireRepoLock(
+		t.Context(),
+		lockPath,
+		5*time.Second,
+		errAcquiringMergeLock,
+		errMergeLockTimedOut,
+	)
+	if lockErr == nil {
+		t.Fatal("expected error when lock directory is not writable")
+	}
+
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Errorf("expected fast failure on non-contention open error, took %v", elapsed)
+	}
+
+	if errors.Is(lockErr, errMergeLockTimedOut) {
+		t.Errorf("expected open error not to be misreported as errMergeLockTimedOut: %v", lockErr)
+	}
+
+	// Verify EROFS specifically attaches the worktree-scoped sandbox hint.
+	erofsErr := classifyRepoLockError(
+		t.Context(),
+		&os.PathError{Op: "open", Path: lockPath, Err: syscall.EROFS},
+		lockPath,
+		errAcquiringMergeLock,
+		errMergeLockTimedOut,
+	)
+
+	if !errors.Is(erofsErr, syscall.EROFS) {
+		t.Errorf("expected error to wrap syscall.EROFS, got: %v", erofsErr)
+	}
+
+	if !errors.Is(erofsErr, errReadOnlyGitDir) {
+		t.Errorf("expected error to wrap errReadOnlyGitDir sandbox hint, got: %v", erofsErr)
+	}
+
+	if errors.Is(erofsErr, errMergeLockTimedOut) {
+		t.Errorf("expected EROFS not to be misreported as errMergeLockTimedOut, got: %v", erofsErr)
+	}
+}
+
+func Test_ValidateWorktreeName_Returns_Error_When_Name_Is_Invalid(t *testing.T) {
+	t.Parallel()
+
+	invalid := []string{"", " ", "feat/auth", `feat\auth`, ".", "..", "../escape", " leading"}
+	for _, name := range invalid {
+		err := validateWorktreeName(name)
+		if !errors.Is(err, errInvalidWorktreeName) {
+			t.Errorf("validateWorktreeName(%q) = %v, want errInvalidWorktreeName", name, err)
+		}
+	}
+
+	err := validateWorktreeName("swift-fox")
+	if err != nil {
+		t.Errorf("expected valid name swift-fox to pass, got: %v", err)
+	}
+}
+
+func Test_AcquireRepoLock_Blocks_And_Times_Out_When_Lock_Already_Held(t *testing.T) {
+	t.Parallel()
+
+	lockPath := filepath.Join(t.TempDir(), "nested", "wt-merge.lock")
+
+	firstLock, err := acquireRepoLock(
+		t.Context(),
+		lockPath,
+		time.Second,
+		errAcquiringMergeLock,
+		errMergeLockTimedOut,
+	)
+	if err != nil {
+		t.Fatalf("expected initial lock acquisition to succeed, got: %v", err)
+	}
+
+	defer func() { _ = firstLock.Close() }()
+
+	_, timeoutErr := acquireRepoLock(
+		t.Context(),
+		lockPath,
+		30*time.Millisecond,
+		errAcquiringMergeLock,
+		errMergeLockTimedOut,
+	)
+	if !errors.Is(timeoutErr, errMergeLockTimedOut) {
+		t.Fatalf("expected errMergeLockTimedOut while lock is held, got: %v", timeoutErr)
+	}
+
+	if !errors.Is(timeoutErr, errAcquiringMergeLock) {
+		t.Errorf("expected errAcquiringMergeLock wrapper, got: %v", timeoutErr)
+	}
+
+	released := make(chan error, 1)
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+
+		released <- firstLock.Close()
+	}()
+
+	secondLock, err := acquireRepoLock(
+		t.Context(),
+		lockPath,
+		2*time.Second,
+		errAcquiringMergeLock,
+		errMergeLockTimedOut,
+	)
+	if err != nil {
+		t.Fatalf("expected second lock acquisition to succeed after release, got: %v", err)
+	}
+
+	releaseErr := <-released
+	if releaseErr != nil {
+		t.Errorf("expected first lock Close to return nil, got: %v", releaseErr)
+	}
+
+	err = secondLock.Close()
+	if err != nil {
+		t.Errorf("expected second lock Close to return nil, got: %v", err)
+	}
+
+	err = secondLock.Close()
+	if err != nil {
+		t.Errorf("expected repeated Close to be idempotent, got: %v", err)
 	}
 }

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 func Test_Remove_Returns_Error_When_No_Name_Provided(t *testing.T) {
@@ -310,7 +308,7 @@ func Test_Remove_Runs_PreDelete_Hook(t *testing.T) {
 
 	// Create hook that writes env vars to a file
 	hookMarker := filepath.Join(c.Dir, "hook-ran.txt")
-	hookScript := `#!/bin/bash
+	hookScript := bashShebang(t) + `
 echo "WT_NAME=$WT_NAME" > "` + hookMarker + `"
 echo "WT_PATH=$WT_PATH" >> "` + hookMarker + `"
 `
@@ -350,7 +348,7 @@ func Test_Remove_Aborts_When_PreDelete_Hook_Fails(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create hook that fails
-	c.WriteExecutable(".wt/hooks/pre-delete", "#!/bin/bash\nexit 1\n")
+	c.WriteExecutable(".wt/hooks/pre-delete", bashShebang(t)+"\nexit 1\n")
 
 	// Create a worktree
 	_, stderr, code := c.Run("--config", "config.json", "create", "--name", "abort-wt")
@@ -477,8 +475,6 @@ func Test_Remove_Works_With_Manual_Worktree_Directory(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	fsys := fs.NewReal()
-
 	// Create worktree base directory and a worktree manually
 	wtBaseDir := filepath.Join(c.Dir, "worktrees")
 
@@ -506,7 +502,7 @@ func Test_Remove_Works_With_Manual_Worktree_Directory(t *testing.T) {
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &info)
+	err = writeWorktreeInfo(wtPath, &info)
 	if err != nil {
 		t.Fatalf("failed to write worktree info: %v", err)
 	}
@@ -538,7 +534,7 @@ func Test_Remove_Error_When_Hook_Not_Executable(t *testing.T) {
 	c.WriteFile("config.json", `{"base": "worktrees"}`)
 
 	// Create non-executable hook file
-	c.WriteFile(".wt/hooks/pre-delete", "#!/bin/bash\necho 'hook'\n")
+	c.WriteFile(".wt/hooks/pre-delete", bashShebang(t)+"\necho 'hook'\n")
 
 	// Create a worktree
 	_, stderr, code := c.Run("--config", "config.json", "create", "--name", "noexec-wt")
@@ -619,4 +615,78 @@ func Test_GlobalHelp_Shows_Remove_Command(t *testing.T) {
 
 	// Verify remove command is listed (aliases shown only in command help)
 	AssertContains(t, stdout, "remove <name>")
+}
+
+func Test_Remove_Removes_Worktree_When_Numeric_ID_Or_AgentID_Is_Provided(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	// 1. Create custom-named worktree and remove by numeric ID "1".
+	_, stderr, code := c.Run("--config", "config.json", "create", "--name", "custom-one")
+	if code != 0 {
+		t.Fatalf("create 1 failed: %s", stderr)
+	}
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", "1", "--with-branch")
+	if code != 0 {
+		t.Fatalf("remove by numeric id failed (code %d):\n%s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "Deleted branch: custom-one")
+
+	if c.FileExists("worktrees/custom-one") {
+		t.Error("expected custom-one removed by numeric id")
+	}
+
+	// 2. Create custom-named worktree, look up its auto-generated agent_id, and remove by agent_id.
+	_, stderr, code = c.Run("--config", "config.json", "create", "--name", "custom-two")
+	if code != 0 {
+		t.Fatalf("create 2 failed: %s", stderr)
+	}
+
+	agentIDOut, stderr, code := c.Run("--config", "config.json", "info", "custom-two", "--field", "agent_id")
+	if code != 0 {
+		t.Fatalf("info --field agent_id failed: %s", stderr)
+	}
+
+	agentID := strings.TrimSpace(agentIDOut)
+
+	_, stderr, code = c.Run("--config", "config.json", "remove", agentID, "--with-branch")
+	if code != 0 {
+		t.Fatalf("remove by agent_id %q failed (code %d):\n%s", agentID, code, stderr)
+	}
+
+	if c.FileExists("worktrees/custom-two") {
+		t.Error("expected custom-two removed by agent_id")
+	}
+}
+
+func Test_Remove_Returns_Error_When_Running_From_Inside_Target_Worktree(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+	initRealGitRepo(t, c.Dir)
+	c.WriteFile("config.json", `{"base": "worktrees"}`)
+
+	stdout, stderr, code := c.Run("--config", "config.json", "create", "--name", "inside-rm-wt")
+	if code != 0 {
+		t.Fatalf("create failed: %s", stderr)
+	}
+
+	wtPath := extractPath(stdout)
+
+	_, stderr, code = runWtFromDir(t, wtPath, "--config", filepath.Join(c.Dir, "config.json"), "remove", "inside-rm-wt", "--force")
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when removing current worktree from inside it, got %d\nstderr: %s", code, stderr)
+	}
+
+	AssertContains(t, stderr, "cannot delete worktree while running from inside it")
+	AssertContains(t, stderr, "wt remove inside-rm-wt")
+
+	if !c.FileExists("worktrees/inside-rm-wt/.wt/worktree.json") {
+		t.Error("expected worktree not to be deleted when running from inside it")
+	}
 }

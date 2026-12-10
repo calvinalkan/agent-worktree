@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
-	"github.com/calvinalkan/agent-task/pkg/fs"
 	flag "github.com/spf13/pflag"
 )
 
@@ -30,7 +28,7 @@ var (
 )
 
 // PushCmd returns the push command.
-func PushCmd(cfg Config, fsys fs.FS, git *Git, env map[string]string) *Command {
+func PushCmd(cfg Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("push", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.String("onto", "", "Target remote/branch (default: origin/<base_branch>)")
@@ -51,7 +49,7 @@ After successful push, the worktree and local branch are removed unless --keep i
 
 If the push is rejected (remote moved since fetch), the command fails and can be retried.`,
 		Exec: func(ctx context.Context, _ io.Reader, _, stderr io.Writer, args []string) error {
-			return execPush(ctx, stderr, cfg, fsys, git, env, flags, args)
+			return execPush(ctx, stderr, cfg, git, env, flags, args)
 		},
 	}
 }
@@ -60,7 +58,6 @@ func execPush(
 	ctx context.Context,
 	stderr io.Writer,
 	cfg Config,
-	fsys fs.FS,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -70,66 +67,29 @@ func execPush(
 	keep, _ := flags.GetBool("keep")
 	dryRun, _ := flags.GetBool("dry-run")
 
-	// PHASE 1: ALL CHECKS (fail fast, no side effects)
-
-	// Get main repo root first (works from anywhere)
-	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
+	repo, err := openRepoContext(ctx, cfg, git, env)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errReadingPushMetadata, err)
 	}
 
-	// Determine worktree path and info
-	var wtPath string
-
-	var info WorktreeInfo
-
-	if len(args) > 0 {
-		// Lookup worktree by name/id
-		identifier := args[0]
-
-		baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
-
-		worktrees, findErr := findWorktreesWithPaths(fsys, baseDir)
-		if findErr != nil {
-			return fmt.Errorf("scanning worktrees: %w", findErr)
-		}
-
-		wt, found := findWorktreeByIdentifier(worktrees, identifier)
-		if !found {
-			return fmt.Errorf("%w: %s", errWorktreeNotFoundPush, identifier)
-		}
-
-		wtPath = wt.Path
-		info = wt.WorktreeInfo
-	} else {
-		// Current worktree mode
-		wtPath, err = findWorktreeRoot(fsys, cfg.EffectiveCwd)
-		if err != nil {
-			return errNotInWorktree
-		}
-
-		info, err = readWorktreeInfo(fsys, wtPath)
-		if err != nil {
-			return err
-		}
+	wt, err := resolveTargetWorktree(repo.baseDir, cfg.EffectiveCwd, args, errWorktreeNotFoundPush)
+	if err != nil {
+		return err
 	}
 
-	// Get current branch (feature)
-	featureBranch, err := git.CurrentBranch(ctx, wtPath)
+	featureBranch, err := git.CurrentBranch(ctx, wt.Path)
 	if err != nil {
 		return fmt.Errorf("%w: getting current branch: %w", errReadingPushMetadata, err)
 	}
 
-	// Determine target remote/branch
-	remote, targetBranch, err := resolveOntoRef(onto, info.BaseBranch)
+	remote, targetBranch, err := resolveOntoRef(onto, wt.BaseBranch)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errValidatingPushTarget, err)
 	}
 
 	remoteRef := remote + "/" + targetBranch
 
-	// 2. Validate remote exists
-	exists, err := git.RemoteExists(ctx, wtPath, remote)
+	exists, err := git.RemoteExists(ctx, wt.Path, remote)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errValidatingPushTarget, err)
 	}
@@ -138,8 +98,7 @@ func execPush(
 		return fmt.Errorf("%w: '%s' %w", errValidatingPushTarget, remote, errRemoteNotExist)
 	}
 
-	// 3. Check worktree is clean
-	dirty, err := git.IsDirty(ctx, wtPath)
+	dirty, err := git.IsDirty(ctx, wt.Path)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errCheckingPushWorktree, err)
 	}
@@ -148,25 +107,19 @@ func execPush(
 		return fmt.Errorf("%w: %w (commit or stash before pushing)", errCheckingPushWorktree, errUncommittedChanges)
 	}
 
-	// Check if running from inside the worktree being pushed
-	// If --keep is not set, we'd try to delete our own cwd which breaks the shell
 	if !keep {
-		processCwd, cwdErr := os.Getwd()
-		if cwdErr == nil && isInsidePath(processCwd, wtPath) {
-			return formatInsidePushError(wtPath, mainRepoRoot)
+		err = checkNotInsideWorktree(wt.Path, repo.mainRepoRoot, "push", "pushed", wt.Name, true)
+		if err != nil {
+			return err
 		}
 	}
 
-	// PHASE 2: FETCH AND VALIDATE REMOTE BRANCH (safe to run in dry-run)
-
-	// 4. Fetch remote
-	err = git.Fetch(ctx, wtPath, remote)
+	err = git.Fetch(ctx, wt.Path, remote)
 	if err != nil {
 		return fmt.Errorf("%w '%s': %w", errFetchingRemote, remote, err)
 	}
 
-	// 5. Check remote branch exists (after fetch)
-	exists, err = git.RefExists(ctx, wtPath, remoteRef)
+	exists, err = git.RefExists(ctx, wt.Path, remoteRef)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errValidatingPushTarget, err)
 	}
@@ -175,50 +128,27 @@ func execPush(
 		return fmt.Errorf("%w: '%s' %w '%s'", errValidatingPushTarget, targetBranch, errRemoteBranchNotExist, remote)
 	}
 
-	// Get commit count for output
-	commitCount, err := git.CommitsBetween(ctx, wtPath, remoteRef, featureBranch)
+	commitCount, err := git.CommitsBetween(ctx, wt.Path, remoteRef, featureBranch)
 	if err != nil {
-		// Non-fatal, use 0
 		commitCount = 0
 	}
 
-	// Handle dry-run
 	if dryRun {
-		return printPushDryRun(stderr, featureBranch, remote, targetBranch, wtPath, info.Name, keep, commitCount)
+		return printPushDryRun(stderr, featureBranch, remote, targetBranch, wt.Path, wt.Name, keep, commitCount)
 	}
 
-	// PHASE 3: EXECUTE
-
-	// 6. Rebase onto remote branch
-	err = git.Rebase(ctx, wtPath, remoteRef)
-	if err != nil {
-		if isConflict(err) {
-			// Get conflicting files for better error message
-			files, filesErr := git.ConflictingFiles(ctx, wtPath)
-
-			// Abort rebase to leave clean state
-			abortErr := git.RebaseAbort(ctx, wtPath)
-
-			return errors.Join(
-				formatConflictError(remoteRef, files),
-				filesErr,
-				abortErr,
-			)
-		}
-
-		// Unknown error - try to abort rebase
-		abortErr := git.RebaseAbort(ctx, wtPath)
-
-		return errors.Join(
-			fmt.Errorf("%w %s: %w", errRebasingOntoPush, remoteRef, err),
-			abortErr,
-		)
+	retryCmd := "wt push"
+	if len(args) > 0 {
+		retryCmd = "wt push " + args[0]
 	}
 
-	// 7. Push to remote
-	err = git.PushForceWithLease(ctx, wtPath, remote, targetBranch)
+	err = rebaseOnto(ctx, git, wt.Path, remoteRef, retryCmd, errRebasingOntoPush)
 	if err != nil {
-		// Check if push was rejected due to remote moving
+		return err
+	}
+
+	err = git.PushForceWithLease(ctx, wt.Path, remote, targetBranch)
+	if err != nil {
 		if isPushRejected(err) {
 			return fmt.Errorf("%w: %w", errPushingTo, errPushRejected)
 		}
@@ -226,27 +156,25 @@ func execPush(
 		return fmt.Errorf("%w %s/%s: %w", errPushingTo, remote, targetBranch, err)
 	}
 
-	// Print success message
 	if commitCount == 0 {
 		fprintln(stderr, "Already up-to-date with", remoteRef+", nothing to push")
 	} else {
 		fprintf(stderr, "Pushed %s to %s (%d %s)\n", featureBranch, remoteRef, commitCount, pluralize(commitCount, "commit", "commits"))
 	}
 
-	// 8. Cleanup (unless --keep)
 	if keep {
-		fprintln(stderr, "Worktree kept:", wtPath)
+		fprintln(stderr, "Worktree kept:", wt.Path)
 
 		return nil
 	}
 
-	hookRunner := NewHookRunner(fsys, mainRepoRoot, env, stderr, stderr)
+	hookRunner := NewHookRunner(repo.mainRepoRoot, env, stderr, stderr)
+	zfs := NewZFSRunner(env)
 
-	cleanupErr := CleanupWorktree(ctx, stderr, git, hookRunner, &info, wtPath, mainRepoRoot, true, true)
+	cleanupErr := CleanupWorktree(ctx, stderr, zfs, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, true, true)
 	if cleanupErr != nil {
-		// Push succeeded but cleanup failed - warn but don't fail
 		fprintln(stderr, "warning: cleanup failed:", cleanupErr)
-		fprintln(stderr, "run 'wt remove", info.Name, "--with-branch' to clean up manually")
+		fprintln(stderr, "run 'wt remove", wt.Name, "--with-branch' to clean up manually")
 	}
 
 	return nil
@@ -339,52 +267,4 @@ func printPushDryRun(
 	fprintln(out, "No changes made.")
 
 	return nil
-}
-
-// insidePushError wraps the static error with detailed resolution hints for push.
-type insidePushError struct {
-	wtPath       string
-	mainRepoRoot string
-}
-
-func (e *insidePushError) Error() string {
-	var sb strings.Builder
-
-	sb.WriteString("error: ")
-	sb.WriteString(errCannotDeleteFromInside.Error())
-	sb.WriteString("\n\n")
-	sb.WriteString("The current directory is inside the worktree being pushed. Deleting it\n")
-	sb.WriteString("would leave your shell in a broken state.\n\n")
-	sb.WriteString("Either:\n")
-	sb.WriteString("  1. Run with --keep to preserve the worktree after push:\n")
-	sb.WriteString("       wt push --keep\n")
-	sb.WriteString("     Then cleanup later from the main repo:\n")
-	sb.WriteString("       cd ")
-	sb.WriteString(e.mainRepoRoot)
-	sb.WriteString("\n")
-	sb.WriteString("       wt remove <name> --with-branch\n\n")
-	sb.WriteString("  2. Or cd to the main repo first, then run:\n")
-	sb.WriteString("       cd ")
-	sb.WriteString(e.mainRepoRoot)
-	sb.WriteString("\n")
-	sb.WriteString("       wt push <name>\n")
-
-	return sb.String()
-}
-
-func (e *insidePushError) Unwrap() error {
-	return errCannotDeleteFromInside
-}
-
-func formatInsidePushError(wtPath, mainRepoRoot string) error {
-	return &insidePushError{wtPath: wtPath, mainRepoRoot: mainRepoRoot}
-}
-
-// pluralize returns singular or plural form based on count.
-func pluralize(count int, singular, plural string) string {
-	if count == 1 {
-		return singular
-	}
-
-	return plural
 }

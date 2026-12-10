@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"syscall"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 // prefixWriter wraps an io.Writer and prefixes each line with a string.
@@ -88,7 +86,6 @@ var (
 
 // HookRunner executes lifecycle hooks for worktrees.
 type HookRunner struct {
-	fsys     fs.FS
 	repoRoot string
 	baseEnv  map[string]string // inherited environment from Run()
 	stdout   io.Writer
@@ -97,9 +94,8 @@ type HookRunner struct {
 
 // NewHookRunner creates a hook runner.
 // baseEnv should be the env map passed to Run() - we don't call os.Environ().
-func NewHookRunner(fsys fs.FS, repoRoot string, baseEnv map[string]string, stdout, stderr io.Writer) *HookRunner {
+func NewHookRunner(repoRoot string, baseEnv map[string]string, stdout, stderr io.Writer) *HookRunner {
 	return &HookRunner{
-		fsys:     fsys,
 		repoRoot: repoRoot,
 		baseEnv:  baseEnv,
 		stdout:   stdout,
@@ -112,7 +108,7 @@ func NewHookRunner(fsys fs.FS, repoRoot string, baseEnv map[string]string, stdou
 func (h *HookRunner) RunPostCreate(ctx context.Context, info *WorktreeInfo, wtPath string) error {
 	wtEnv := hookEnv(info, wtPath, h.repoRoot)
 
-	return runHook(ctx, h.fsys, h.repoRoot, "post-create", h.baseEnv, wtEnv, wtPath, h.stdout, h.stderr)
+	return runHook(ctx, h.repoRoot, "post-create", h.baseEnv, wtEnv, wtPath, h.stdout, h.stderr)
 }
 
 // RunPreDelete executes the pre-delete hook if it exists.
@@ -120,7 +116,7 @@ func (h *HookRunner) RunPostCreate(ctx context.Context, info *WorktreeInfo, wtPa
 func (h *HookRunner) RunPreDelete(ctx context.Context, info *WorktreeInfo, wtPath string) error {
 	wtEnv := hookEnv(info, wtPath, h.repoRoot)
 
-	return runHook(ctx, h.fsys, h.repoRoot, "pre-delete", h.baseEnv, wtEnv, wtPath, h.stdout, h.stderr)
+	return runHook(ctx, h.repoRoot, "pre-delete", h.baseEnv, wtEnv, wtPath, h.stdout, h.stderr)
 }
 
 // hookEnv creates the WT_* environment variables available to hooks.
@@ -145,7 +141,6 @@ func hookEnv(info *WorktreeInfo, wtPath, repoRoot string) map[string]string {
 // Returns error if hook exists but is not executable, or if execution fails.
 func runHook(
 	ctx context.Context,
-	fsys fs.FS,
 	repoRoot string,
 	hookName string,
 	baseEnv, wtEnv map[string]string,
@@ -155,7 +150,7 @@ func runHook(
 	hookPath := filepath.Join(repoRoot, ".wt", "hooks", hookName)
 
 	// Check if hook exists
-	info, statErr := fsys.Stat(hookPath)
+	info, statErr := os.Stat(hookPath)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return nil // Hook doesn't exist, skip silently

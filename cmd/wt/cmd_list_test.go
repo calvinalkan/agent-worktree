@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/calvinalkan/agent-task/pkg/fs"
 )
 
 const testAgentIDBraveOwl = "brave-owl"
@@ -105,7 +103,6 @@ func Test_List_Shows_Worktrees_In_Table_Format(t *testing.T) {
 
 	c := NewCLITester(t)
 	repoDir := initRealGitRepo(t, c.Dir)
-	fsys := fs.NewReal()
 
 	// Create worktree base directory and a worktree
 	wtBaseDir := filepath.Join(c.Dir, "worktrees")
@@ -131,7 +128,7 @@ func Test_List_Shows_Worktrees_In_Table_Format(t *testing.T) {
 		Created:    time.Now().UTC().Add(-2 * time.Hour),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &info)
+	err = writeWorktreeInfo(wtPath, &info)
 	if err != nil {
 		t.Fatalf("failed to write worktree info: %v", err)
 	}
@@ -162,8 +159,6 @@ func Test_List_Shows_Worktrees_In_JSON_Format(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	fsys := fs.NewReal()
-
 	// Create worktree base directory and a worktree
 	wtBaseDir := filepath.Join(c.Dir, "worktrees")
 
@@ -188,7 +183,7 @@ func Test_List_Shows_Worktrees_In_JSON_Format(t *testing.T) {
 		Created:    created,
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &info)
+	err = writeWorktreeInfo(wtPath, &info)
 	if err != nil {
 		t.Fatalf("failed to write worktree info: %v", err)
 	}
@@ -238,8 +233,6 @@ func Test_List_Shows_Multiple_Worktrees(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	fsys := fs.NewReal()
-
 	// Create worktree base directory
 	wtBaseDir := filepath.Join(c.Dir, "worktrees")
 
@@ -274,7 +267,7 @@ func Test_List_Shows_Multiple_Worktrees(t *testing.T) {
 			Created:    time.Now().UTC(),
 		}
 
-		err = writeWorktreeInfo(fsys, wtPath, &info)
+		err = writeWorktreeInfo(wtPath, &info)
 		if err != nil {
 			t.Fatalf("failed to write worktree info: %v", err)
 		}
@@ -306,8 +299,6 @@ func Test_List_Skips_Non_Managed_Directories(t *testing.T) {
 	c := NewCLITester(t)
 	initRealGitRepo(t, c.Dir)
 
-	fsys := fs.NewReal()
-
 	// Create worktree base directory
 	wtBaseDir := filepath.Join(c.Dir, "worktrees")
 
@@ -332,7 +323,7 @@ func Test_List_Skips_Non_Managed_Directories(t *testing.T) {
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, managedPath, &info)
+	err = writeWorktreeInfo(managedPath, &info)
 	if err != nil {
 		t.Fatalf("failed to write worktree info: %v", err)
 	}
@@ -428,7 +419,6 @@ func Test_findWorktreesWithPaths_Returns_Paths(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	fsys := fs.NewReal()
 
 	// Create a worktree
 	wtPath := filepath.Join(dir, "my-worktree")
@@ -446,12 +436,12 @@ func Test_findWorktreesWithPaths_Returns_Paths(t *testing.T) {
 		Created:    time.Now().UTC(),
 	}
 
-	err = writeWorktreeInfo(fsys, wtPath, &info)
+	err = writeWorktreeInfo(wtPath, &info)
 	if err != nil {
 		t.Fatalf("failed to write worktree info: %v", err)
 	}
 
-	worktrees, err := findWorktreesWithPaths(fsys, dir)
+	worktrees, err := findWorktreesWithPaths(dir)
 	if err != nil {
 		t.Fatalf("findWorktreesWithPaths failed: %v", err)
 	}

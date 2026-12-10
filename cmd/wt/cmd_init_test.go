@@ -1,7 +1,9 @@
 package main
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -150,5 +152,55 @@ func Test_Init_Bash_Handles_Create_With_Switch_Flag(t *testing.T) {
 	// Should handle create with switch specially
 	if !strings.Contains(stdout, `"create"`) {
 		t.Errorf("should handle create command\noutput:\n%s", stdout)
+	}
+}
+
+func Test_Init_Bash_Changes_Directory_When_Create_Switch_Writes_To_Stderr(t *testing.T) {
+	t.Parallel()
+
+	c := NewCLITester(t)
+
+	initScript, stderr, code := c.Run("init", "bash")
+	if code != 0 {
+		t.Fatalf("wt init bash failed: %s", stderr)
+	}
+
+	fakeBin := t.TempDir()
+	targetDir := t.TempDir()
+	fakeWt := filepath.Join(fakeBin, "wt")
+
+	script := bashShebang(t) + "\necho 'hook(post-create): installing deps' >&2\necho '" + targetDir + "'\n"
+
+	err := os.WriteFile(fakeWt, []byte(script), 0o755)
+	if err != nil {
+		t.Fatalf("write fake wt failed: %v", err)
+	}
+
+	err = os.Chmod(fakeWt, 0o755)
+	if err != nil {
+		t.Fatalf("chmod fake wt failed: %v", err)
+	}
+
+	bashCmd := initScript + "\nwt create -s\npwd\n"
+	cmd := exec.Command("bash", "-e", "-c", bashCmd)
+	cmd.Env = []string{"PATH=" + fakeBin + ":" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+
+	var outBuf, errBuf strings.Builder
+
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+
+	err = cmd.Run()
+	if err != nil {
+		t.Fatalf("bash wrapper failed: %v\nstdout: %s\nstderr: %s", err, outBuf.String(), errBuf.String())
+	}
+
+	gotPwd := strings.TrimSpace(outBuf.String())
+	if gotPwd != targetDir {
+		t.Errorf("expected bash wrapper to cd to %q, got %q", targetDir, gotPwd)
+	}
+
+	if !strings.Contains(errBuf.String(), "hook(post-create): installing deps") {
+		t.Errorf("expected hook stderr to pass through to stderr, got %q", errBuf.String())
 	}
 }
