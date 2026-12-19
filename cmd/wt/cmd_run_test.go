@@ -447,7 +447,7 @@ func Test_resolveWorktreePath_Absolute_Base_Includes_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/some/other/path",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/repos/my-app", "swift-fox", nil)
+	got := resolveWorktreePath(&cfg, "/home/user/repos/my-app", "swift-fox", nil)
 	want := filepath.Join(home, "code", "worktrees", "my-app", "swift-fox")
 
 	if got != want {
@@ -463,7 +463,7 @@ func Test_resolveWorktreePath_Absolute_Base_With_Slash(t *testing.T) {
 		EffectiveCwd: "/some/other/path",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/repos/project", "brave-owl", nil)
+	got := resolveWorktreePath(&cfg, "/home/user/repos/project", "brave-owl", nil)
 	want := "/var/worktrees/project/brave-owl"
 
 	if got != want {
@@ -479,7 +479,7 @@ func Test_resolveWorktreePath_Relative_Base_Uses_EffectiveCwd(t *testing.T) {
 		EffectiveCwd: "/home/user/code/my-repo",
 	}
 
-	got := resolveWorktreePath(cfg, "/home/user/code/my-repo", "calm-deer", nil)
+	got := resolveWorktreePath(&cfg, "/home/user/code/my-repo", "calm-deer", nil)
 	want := "/home/user/code/my-repo/../worktrees/calm-deer"
 
 	// Clean for comparison
@@ -499,7 +499,7 @@ func Test_resolveWorktreePath_Relative_Base_No_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/code/project",
 	}
 
-	got := resolveWorktreePath(cfg, "/code/project", "swift-fox", nil)
+	got := resolveWorktreePath(&cfg, "/code/project", "swift-fox", nil)
 	want := "/code/project/worktrees/swift-fox"
 
 	if got != want {
@@ -520,7 +520,7 @@ func Test_resolveWorktreeBaseDir_Absolute_Includes_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/other/path",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/home/user/repos/my-project", nil)
+	got := resolveWorktreeBaseDir(&cfg, "/home/user/repos/my-project", nil)
 	want := filepath.Join(home, "code", "worktrees", "my-project")
 
 	if got != want {
@@ -536,7 +536,7 @@ func Test_resolveWorktreeBaseDir_Relative_Uses_EffectiveCwd(t *testing.T) {
 		EffectiveCwd: "/code/my-repo",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/code/my-repo", nil)
+	got := resolveWorktreeBaseDir(&cfg, "/code/my-repo", nil)
 	want := "/code/my-repo/../worktrees"
 
 	got = filepath.Clean(got)
@@ -555,7 +555,7 @@ func Test_resolveWorktreeBaseDir_Relative_No_Repo_Name(t *testing.T) {
 		EffectiveCwd: "/code/project",
 	}
 
-	got := resolveWorktreeBaseDir(cfg, "/code/project", nil)
+	got := resolveWorktreeBaseDir(&cfg, "/code/project", nil)
 	want := "/code/project/worktrees"
 
 	if got != want {
@@ -1047,14 +1047,15 @@ func Test_Help_Output_Is_Discoverable_When_Inspecting_Global_And_Subcommands(t *
 		"Conventions:",
 		"Config & Hooks:",
 		`"copy"`,
-		`"backend"`,
+		`"caches"`,
+		"wt seed",
 		"WT_REPO_ROOT",
 		"help [command]",
 	} {
 		AssertContains(t, globalFlagOut, required)
 	}
 
-	subcommands := []string{"create", "ls", "info", "remove", "merge", "push", "init"}
+	subcommands := []string{"create", "seed", "ls", "info", "remove", "merge", "push", "init"}
 	for _, sub := range subcommands {
 		flagHelp, _, flagCode := c.Run(sub, "--help")
 		if flagCode != 0 {
@@ -1081,7 +1082,7 @@ func Test_Help_Output_Is_Discoverable_When_Inspecting_Global_And_Subcommands(t *
 		}
 
 		AssertContains(t, out, "JSON output (--json)")
-		AssertContains(t, out, `"backend"`)
+		AssertNotContains(t, out, `"backend"`)
 	}
 
 	_, unknownErr, unknownCode := c.Run("help", "nonexistent-cmd")

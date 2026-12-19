@@ -26,7 +26,7 @@ var (
 )
 
 // RemoveCmd returns the remove command.
-func RemoveCmd(cfg Config, git *Git, env map[string]string) *Command {
+func RemoveCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("remove", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.String("path", "", "Remove worktree at this directory path")
@@ -40,8 +40,7 @@ func RemoveCmd(cfg Config, git *Git, env map[string]string) *Command {
 		Aliases: []string{"rm"},
 		Long: `Remove a worktree by name, agent ID, numeric ID, or --path.
 
-Removes the worktree directory and git worktree metadata (destroying its
-ZFS clone dataset and backing snapshot when created with the zfs backend).
+Removes the worktree directory and git worktree metadata.
 If the worktree has uncommitted changes, use --force to proceed.
 
 With --path <dir>, targets the worktree at that directory (including worktrees
@@ -77,7 +76,7 @@ func execRemove(
 	ctx context.Context,
 	stdin io.Reader,
 	_, stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -120,7 +119,7 @@ func execRemoveByPath(
 	ctx context.Context,
 	stdin io.Reader,
 	stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	repo repoContext,
@@ -232,9 +231,8 @@ func removeResolvedWorktree(
 	}
 
 	hookRunner := NewHookRunner(repo.mainRepoRoot, env, stderr, stderr)
-	zfs := NewZFSRunner(env)
 
-	return CleanupWorktree(ctx, stderr, zfs, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, deleteBranch, force)
+	return CleanupWorktree(ctx, stderr, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, deleteBranch, force)
 }
 
 func findGitWorktreeEntry(ctx context.Context, git *Git, mainRepoRoot, targetPath string) (gitWorktreeEntry, bool, error) {

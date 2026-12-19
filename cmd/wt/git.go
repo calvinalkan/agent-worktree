@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -32,12 +31,11 @@ var (
 	ErrGitPush           = errors.New("pushing to remote")
 	ErrGitRemoteCheck    = errors.New("checking remote")
 	ErrGitRefCheck       = errors.New("checking ref")
-	ErrGitWorktreeRepair = errors.New("repairing worktree")
-	ErrGitPathLookup     = errors.New("resolving git path")
-	ErrGitHeadCommit     = errors.New("resolving HEAD commit")
-	ErrGitResetHard      = errors.New("resetting worktree")
-	ErrGitClean          = errors.New("cleaning untracked files")
 )
+
+// wtInWtEnvVar marks child git subprocesses spawned by wt so global Git
+// post-checkout hooks running `wt seed` exit immediately without double-seeding.
+const wtInWtEnvVar = "WT_IN_WT"
 
 // Git provides git operations with explicit environment control.
 // This allows isolation in tests by passing a controlled environment.
@@ -65,6 +63,28 @@ func (g *Git) RepoRoot(ctx context.Context, cwd string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// GitDirs returns the absolute paths to the current worktree's git-dir and the
+// repository's shared git-common-dir in a single git invocation.
+// In a main checkout or bare repository, gitDir and gitCommonDir are equal;
+// in a linked worktree, gitDir points to <common>/worktrees/<name>.
+func (g *Git) GitDirs(ctx context.Context, cwd string) (string, string, error) {
+	cmd := g.newCmdInDir(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrNotGitRepository, err)
+	}
+
+	trimmed := strings.TrimSpace(string(out))
+
+	gitDir, gitCommonDir, ok := strings.Cut(trimmed, "\n")
+	if !ok {
+		return "", "", fmt.Errorf("%w: unexpected rev-parse output %q", ErrNotGitRepository, trimmed)
+	}
+
+	return strings.TrimSpace(gitDir), strings.TrimSpace(gitCommonDir), nil
+}
+
 // GitCommonDir returns the absolute path to the shared .git directory.
 // For a regular repo, this is .git/. For a worktree, this returns
 // the main repository's .git directory, ensuring all worktrees
@@ -78,20 +98,6 @@ func (g *Git) GitCommonDir(ctx context.Context, cwd string) (string, error) {
 	}
 
 	return strings.TrimSpace(string(out)), nil
-}
-
-// MainRepoRoot returns the root directory of the main repository.
-// For a regular repo, this is the same as RepoRoot. For a worktree,
-// this returns the main repository's root (not the worktree's root).
-// This ensures all worktrees resolve to the same base directory.
-func (g *Git) MainRepoRoot(ctx context.Context, cwd string) (string, error) {
-	gitDir, err := g.GitCommonDir(ctx, cwd)
-	if err != nil {
-		return "", err
-	}
-
-	// gitDir is /path/to/repo/.git, so parent is the repo root
-	return filepath.Dir(gitDir), nil
 }
 
 // CurrentBranch returns the current branch name.
@@ -138,50 +144,12 @@ func (g *Git) HasUncommittedTrackedChanges(ctx context.Context, path string) (bo
 
 // WorktreeAdd creates a new worktree with a new branch.
 func (g *Git) WorktreeAdd(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "-b", branch, "--", wtPath, baseBranch)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
+	return g.runWorktreeAdd(ctx, repoRoot, "worktree", "add", "-b", branch, "--", wtPath, baseBranch)
 }
 
 // WorktreeAddExisting creates a linked worktree checking out an existing branch.
 func (g *Git) WorktreeAddExisting(ctx context.Context, repoRoot, wtPath, branch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--", wtPath, branch)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
-}
-
-// WorktreeAddNoCheckout creates a linked worktree and branch without populating tracked files.
-func (g *Git) WorktreeAddNoCheckout(ctx context.Context, repoRoot, wtPath, branch, baseBranch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "-b", branch, "--", wtPath, baseBranch)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
-}
-
-// WorktreeAddExistingNoCheckout creates a linked worktree for an existing branch without populating tracked files.
-func (g *Git) WorktreeAddExistingNoCheckout(ctx context.Context, repoRoot, wtPath, branch string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "add", "--no-checkout", "--", wtPath, branch)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
+	return g.runWorktreeAdd(ctx, repoRoot, "worktree", "add", "--", wtPath, branch)
 }
 
 // ValidateBranchName checks whether branch is a valid git branch name.
@@ -201,79 +169,6 @@ func (g *Git) ValidateBranchName(ctx context.Context, dir, branch string) error 
 		}
 
 		return fmt.Errorf("%w: %q", ErrInvalidBranchName, branch)
-	}
-
-	return nil
-}
-
-// WorktreeRepair updates git worktree back-references after moving a worktree .git pointer file.
-func (g *Git) WorktreeRepair(ctx context.Context, repoRoot, wtPath string) error {
-	cmd := g.newCmdInDir(ctx, repoRoot, "worktree", "repair", "--", wtPath)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeRepair, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
-}
-
-// GitPath resolves a path inside the worktree's git directory (for example, "index").
-func (g *Git) GitPath(ctx context.Context, dir, rel string) (string, error) {
-	cmd := g.newCmdInDir(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", rel)
-
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrGitPathLookup, err)
-	}
-
-	return strings.TrimSpace(string(out)), nil
-}
-
-// HeadCommit returns the commit hash of HEAD in dir.
-func (g *Git) HeadCommit(ctx context.Context, dir string) (string, error) {
-	cmd := g.newCmdInDir(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
-
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrGitHeadCommit, err)
-	}
-
-	return strings.TrimSpace(string(out)), nil
-}
-
-// ResetHard resets the index and tracked working tree in dir to rev.
-func (g *Git) ResetHard(ctx context.Context, dir, rev string) error {
-	cmd := g.newCmdInDir(ctx, dir, "reset", "--hard", rev, "--")
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitResetHard, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
-}
-
-// CleanUntracked removes untracked files and directories in dir.
-// When includeIgnored is false, .gitignored build caches are preserved.
-func (g *Git) CleanUntracked(ctx context.Context, dir string, includeIgnored bool, excludePatterns ...string) error {
-	modeFlag := "-fd"
-	if includeIgnored {
-		modeFlag = "-fdx"
-	}
-
-	args := make([]string, 0, 2+len(excludePatterns)*2)
-	args = append(args, "clean", modeFlag)
-
-	for _, pat := range excludePatterns {
-		args = append(args, "-e", pat)
-	}
-
-	cmd := g.newCmdInDir(ctx, dir, args...)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %w: %s", ErrGitClean, err, strings.TrimSpace(string(out)))
 	}
 
 	return nil
@@ -456,27 +351,14 @@ func (g *Git) BranchExists(ctx context.Context, dir, branch string) (bool, error
 // FindWorktreeForBranch returns the worktree path that has the given branch checked out.
 // Returns empty string if the branch is not checked out in any worktree.
 func (g *Git) FindWorktreeForBranch(ctx context.Context, dir, branch string) (string, error) {
-	cmd := g.newCmdInDir(ctx, dir, "worktree", "list", "--porcelain")
-
-	out, err := cmd.Output()
+	entries, err := g.ListWorktreeEntries(ctx, dir)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrGitWorktreeList, err)
+		return "", err
 	}
 
-	// Parse porcelain output: blocks separated by blank lines
-	// Each block has:
-	//   worktree <path>
-	//   HEAD <sha>
-	//   branch refs/heads/<branch>
-	var currentPath string
-
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if after, ok := strings.CutPrefix(line, "worktree "); ok {
-			currentPath = after
-		} else if after, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
-			if after == branch {
-				return currentPath, nil
-			}
+	for _, entry := range entries {
+		if entry.Branch == branch {
+			return entry.Path, nil
 		}
 	}
 
@@ -641,6 +523,18 @@ func (g *Git) RefExists(ctx context.Context, dir, ref string) (bool, error) {
 	}
 
 	return true, nil
+}
+
+func (g *Git) runWorktreeAdd(ctx context.Context, repoRoot string, args ...string) error {
+	cmd := g.newCmdInDir(ctx, repoRoot, args...)
+	cmd.Env = append(cmd.Environ(), wtInWtEnvVar+"=1")
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %w: %s", ErrGitWorktreeAdd, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
 }
 
 // newCmdInDir creates an exec.Cmd for git with the configured environment,

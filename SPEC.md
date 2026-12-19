@@ -94,16 +94,18 @@ When `wt` receives an interrupt signal (Ctrl+C / SIGINT / SIGTERM):
 
 **Location** (in order of precedence, highest first):
 1. Path specified by `--config` flag
-2. Project config: `.wt/config.json` in repository root
+2. Project config: `.wt/config.json` in worktree root (falling back to `<main-repo>/.wt/config.json` inside a linked worktree when absent)
 3. User config: `$XDG_CONFIG_HOME/wt/config.json` (defaults to `~/.config/wt/config.json`)
 4. Built-in defaults
 
-Project and user configs are merged, with project config taking precedence for overlapping fields.
+Project and user configs are merged, with project config taking precedence. Omitted list fields inherit lower-precedence values; explicit empty lists (e.g. `"caches": []`) override defaults.
 
 **Format**:
 ```json
 {
-  "base": "~/code/worktrees"
+  "base": "~/code/worktrees",
+  "copy": [".env"],
+  "caches": [".zig-cache", "target", "node_modules"]
 }
 ```
 
@@ -112,10 +114,12 @@ Project and user configs are merged, with project config taking precedence for o
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `base` | string | `~/code/worktrees` | Base directory for worktrees |
+| `copy` | string[] | `[]` | Repo-relative static files copied from main checkout (e.g. `[".env"]`; see `wt seed`) |
+| `caches` | string[] | `[".zig-cache", "target", "node_modules"]` | Repo-relative cache paths CoW-cloned via `FICLONE` when supported (`[]` disables; see `wt seed`) |
 
 **Behavior**:
 - If config file does not exist, defaults are used
-- If config file contains invalid JSON, exit with error
+- If config file contains invalid JSON, exit with error (in 3-arg Git hook mode, `wt seed` logs a warning and exits `0`)
 
 **Base path resolution**:
 - Absolute path (starts with `/` or `~`): worktrees created at `<base>/<repo-name>/<worktree-name>/`
@@ -186,8 +190,13 @@ Create a new worktree.
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--name NAME` | `-n` | Custom worktree name (overrides agent_id for directory/branch) |
+| `--branch BRANCH` | | Git branch to create or check out (default: same as name; supports `/`) |
+| `--path PATH` | | Explicit directory path for the worktree (default: `<base>/<repo>/<name>`) |
 | `--from-branch BRANCH` | `-b` | Create from BRANCH (default: current branch) |
 | `--with-changes` | | Copy uncommitted changes (staged, unstaged, and untracked files respecting .gitignore) to new worktree |
+| `--no-copy` | | Skip seeding configured `copy` files and CoW `caches` from main repository |
+| `--json` | | Output as JSON |
+| `--switch` | `-s` | Output only the worktree path (for shell `cd` integration) |
 
 **Behavior**:
 
@@ -197,12 +206,13 @@ Create a new worktree.
 4. Set `name` to value of `--name` flag, or `agent_id` if not provided
 5. Determine base branch (from `--from-branch` or current branch)
 6. Create worktree base directory if it does not exist
-7. Run `git worktree add -b <name> <path> <base-branch>`
+7. Run `git worktree add` with `WT_IN_WT=1` in the `git` subprocess environment (so any active global Git `post-checkout` hook running `wt seed` is a no-op)
 8. Create `.wt/worktree.json` with metadata
-9. If `--with-changes` specified, copy all uncommitted changes (staged, unstaged, and untracked files respecting .gitignore) to new worktree
-10. If `.wt/hooks/post-create` exists and is executable, execute it
-11. If hook exits non-zero, rollback: remove worktree and delete branch
-12. Output worktree information
+9. Unless `--no-copy` is specified, seed `copy` paths and CoW `caches` one-way from the main repository checkout (before running `post-create`)
+10. If `--with-changes` specified, copy all uncommitted changes (staged, unstaged, and untracked files respecting .gitignore) to new worktree
+11. If `.wt/hooks/post-create` exists and is executable, execute it
+12. If hook exits non-zero, rollback: remove worktree and delete newly created branch
+13. Output worktree information
 
 **Output** (success):
 ```
@@ -221,6 +231,29 @@ Created worktree:
 - Name collision after 10 retries: exit with error
 - Cannot create base directory: exit with error
 - Hook fails: rollback and exit with error
+
+---
+
+#### `wt seed`
+
+Seed the current linked worktree with configured `copy` files and CoW `caches` from the main repository checkout.
+
+Enable globally for plain `git worktree add`, T3 Code, and Claude Code via Git 2.54+:
+```ini
+[hook "wt-seed"]
+    event = post-checkout
+    command = wt seed
+```
+
+**Hook guards** (exit `0` silently):
+- `WT_IN_WT=1` is set (set by `wt create` to avoid double-seeding).
+- 3 `post-checkout` args (`<prev-head> <new-head> <branch-flag>`) where `<prev-head>` is not 40/64 `'0'`s or `<branch-flag> != "1"` (`git switch` and `git checkout <file>` are instant no-ops).
+- Current directory is not a linked worktree (`git-dir == git-common-dir`, e.g. main checkout, `git clone`, or bare repo).
+
+**Seeding semantics** (one-way from `<main-repo>`, never sibling worktrees):
+- **`copy`**: always copied (`FICLONE` when available, else byte copy), skipping missing sources and preserving existing files.
+- **`caches` (CoW-only)**: probes same-filesystem `FICLONE` once (16 KiB random payload) and skips `caches` cleanly if unsupported. Clones missing caches concurrently (`min(GOMAXPROCS, 8)`), falling back to `io.Copy` only for files `<= 128 KiB`, skipping special files (sockets/FIFOs/devices) and `.zig-cache/tmp` / `target/.cargo-lock`, rejecting escaping symlinks, and removing partial destination cache directories on error with a warning to stderr.
+- Always exits `0` when invoked with Git's 3 `post-checkout` arguments.
 
 ---
 

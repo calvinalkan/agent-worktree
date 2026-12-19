@@ -29,7 +29,7 @@ var (
 const mergeLockTimeout = 30 * time.Second
 
 // MergeCmd returns the merge command.
-func MergeCmd(cfg Config, git *Git, env map[string]string) *Command {
+func MergeCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("merge", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.String("into", "", "Merge into this branch instead of base_branch")
@@ -47,8 +47,8 @@ If [name] is provided, merges that worktree. Otherwise merges the current worktr
 agent ID, or numeric ID.
 
 Performs a rebase onto the target branch followed by a fast-forward merge.
-After successful merge, pre-delete hooks run and the worktree (including any
-ZFS clone/snapshot) and branch are removed unless --keep is used.
+After successful merge, pre-delete hooks run and the worktree and branch are
+removed unless --keep is used.
 
 Preconditions & safety:
   • Both the worktree and any checkout of the target branch must be clean.
@@ -75,7 +75,7 @@ See also: wt push, wt remove, wt ls`,
 func execMerge(
 	ctx context.Context,
 	stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -188,9 +188,8 @@ func execMerge(
 	}
 
 	hookRunner := NewHookRunner(repo.mainRepoRoot, env, stderr, stderr)
-	zfs := NewZFSRunner(env)
 
-	cleanupErr := CleanupWorktree(ctx, stderr, zfs, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, true, true)
+	cleanupErr := CleanupWorktree(ctx, stderr, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, true, true)
 	if cleanupErr != nil {
 		fprintln(stderr, "warning: cleanup failed:", cleanupErr)
 		fprintln(stderr, "run 'wt remove", wt.Name, "--with-branch' to clean up manually")

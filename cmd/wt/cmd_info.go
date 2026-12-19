@@ -12,16 +12,16 @@ import (
 
 // Errors for info command.
 var (
-	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created, backend, branch)")
+	errInvalidField         = errors.New("invalid field (valid: name, agent_id, id, path, base_branch, created, branch)")
 	errWorktreeNotFoundInfo = errors.New("worktree not found")
 )
 
 // InfoCmd returns the info command.
-func InfoCmd(cfg Config, git *Git, env map[string]string) *Command {
+func InfoCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
-	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created, backend, branch")
+	flags.String("field", "", "Output single field: name, agent_id, id, path, base_branch, created, branch")
 
 	return &Command{
 		Flags: flags,
@@ -38,7 +38,7 @@ With an identifier argument, looks up any worktree by:
   • id        - the numeric ID (e.g., 3)
 
 JSON output (--json):
-  {"name", "agent_id", "id", "path", "base_branch", "backend", "created"}
+  {"name", "agent_id", "id", "path", "branch", "base_branch", "created"}
 
 Examples:
   wt info                     # Current worktree
@@ -59,7 +59,7 @@ func execInfo(
 	ctx context.Context,
 	_ io.Reader,
 	stdout, _ io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -103,8 +103,6 @@ func outputField(stdout io.Writer, info *WorktreeInfo, path, field string) error
 		fprintln(stdout, info.BaseBranch)
 	case "created":
 		fprintln(stdout, info.Created.Format("2006-01-02T15:04:05Z"))
-	case "backend":
-		fprintln(stdout, effectiveWorktreeBackend(info.Backend))
 	case "branch":
 		fprintln(stdout, effectiveWorktreeBranch(info))
 	default:
@@ -121,7 +119,6 @@ func outputInfoText(stdout io.Writer, info *WorktreeInfo, path string) error {
 	fprintf(stdout, "path:        %s\n", path)
 	fprintf(stdout, "branch:      %s\n", effectiveWorktreeBranch(info))
 	fprintf(stdout, "base_branch: %s\n", info.BaseBranch)
-	fprintf(stdout, "backend:     %s\n", effectiveWorktreeBackend(info.Backend))
 	fprintf(stdout, "created:     %s\n", info.Created.Format("2006-01-02T15:04:05Z"))
 
 	return nil
@@ -134,7 +131,6 @@ type infoJSON struct {
 	Path       string `json:"path"`
 	Branch     string `json:"branch"`
 	BaseBranch string `json:"base_branch"`
-	Backend    string `json:"backend"`
 	Created    string `json:"created"`
 }
 
@@ -146,7 +142,6 @@ func outputInfoJSON(stdout io.Writer, info *WorktreeInfo, path string) error {
 		Path:       path,
 		Branch:     effectiveWorktreeBranch(info),
 		BaseBranch: info.BaseBranch,
-		Backend:    effectiveWorktreeBackend(info.Backend),
 		Created:    info.Created.Format("2006-01-02T15:04:05Z"),
 	}
 

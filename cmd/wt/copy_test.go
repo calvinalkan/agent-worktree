@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -200,5 +201,35 @@ func Test_CopyPathReflink_Skips_Destination_When_Nested_Inside_Source(t *testing
 	_, err = os.Stat(filepath.Join(dstRoot, "worktrees", "wt-1"))
 	if !os.IsNotExist(err) {
 		t.Errorf("expected dstRoot not to be copied into itself, stat err: %v", err)
+	}
+}
+
+func Test_CopyPathReflink_Skips_Special_Files_When_Directory_Contains_Sockets_Or_FIFOs(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == windowsOS {
+		t.Skip("skipping Unix socket/FIFO test on Windows")
+	}
+
+	srcCLI := NewCLITesterAt(t, t.TempDir())
+	dstCLI := NewCLITesterAt(t, t.TempDir())
+
+	srcCLI.WriteFile("local-state/config.txt", "ok\n")
+	mustMakeSpecialFiles(t, filepath.Join(srcCLI.Dir, "local-state"))
+
+	err := copyPathReflink(t.Context(), srcCLI.Dir, dstCLI.Dir, "local-state", false, false)
+	if err != nil {
+		t.Fatalf("expected copyPathReflink to skip special files without failing, got: %v", err)
+	}
+
+	if got := dstCLI.ReadFile("local-state/config.txt"); got != "ok\n" {
+		t.Errorf("expected config.txt copied, got %q", got)
+	}
+
+	for _, special := range []string{"local-state/mysqld.sock", "local-state/events.pipe"} {
+		_, lstatErr := os.Lstat(filepath.Join(dstCLI.Dir, special))
+		if !os.IsNotExist(lstatErr) {
+			t.Errorf("expected %s skipped, lstat err=%v", special, lstatErr)
+		}
 	}
 }

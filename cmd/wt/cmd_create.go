@@ -39,7 +39,6 @@ type createOptions struct {
 	customBranch string
 	customPath   string
 	fromBranch   string
-	backend      string
 	withChanges  bool
 	noCopy       bool
 	jsonOutput   bool
@@ -47,16 +46,15 @@ type createOptions struct {
 }
 
 // CreateCmd returns the create command.
-func CreateCmd(cfg Config, git *Git, env map[string]string) *Command {
+func CreateCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("create", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.StringP("name", "n", "", "Worktree and branch name (default: auto-generated)")
 	flags.String("branch", "", "Git branch to create or check out (default: same as name; supports '/')")
 	flags.String("path", "", "Directory path for the worktree (default: <base>/<repo>/<name>)")
 	flags.StringP("from-branch", "b", "", "Branch to base off (default: current branch)")
-	flags.String("backend", "", "Worktree backend: auto, git, reflink, zfs (default: config or auto)")
 	flags.Bool("with-changes", false, "Copy staged, unstaged, and untracked files to new worktree")
-	flags.Bool("no-copy", false, "Skip copying untracked/ignored caches from repository")
+	flags.Bool("no-copy", false, "Skip seeding configured files and CoW caches from main repository")
 	flags.Bool("json", false, "Output as JSON")
 	flags.BoolP("switch", "s", false, "Output only the path (for use with cd)")
 
@@ -77,18 +75,14 @@ and is not checked out elsewhere, it is checked out idempotently without
 resetting its commits. Use --path to materialize the worktree at an explicit
 directory path (non-existent or empty directory).
 
-Backends (--backend or "backend" in config.json, default "auto"):
-  • auto     - picks zfs (if repo is a ZFS dataset mountpoint with non-interactive
-               privileges), else reflink (OpenZFS block cloning, Btrfs, XFS),
-               else git
-  • reflink  - CoW-clones working tree and warm caches without sudo or datasets
-  • zfs      - O(1) ZFS dataset snapshot + clone attached as a linked git worktree
-  • git      - standard git worktree add (+ configured "copy" paths)
+Unless --no-copy is passed, seeds the new worktree like 'wt seed' before
+running .wt/hooks/post-create.
 
 Config (.wt/config.json or ~/.config/wt/config.json):
-  • base     - root directory for worktrees (default: "~/code/worktrees")
-  • backend  - default backend: auto, git, reflink, or zfs
-  • copy     - repo-relative paths copied into new worktrees (e.g. [".env", "node_modules"])
+  • base   - root directory for worktrees (default: "~/code/worktrees")
+  • copy   - repo-relative static files copied into new worktrees (default: [])
+  • caches - repo-relative cache dirs CoW-cloned via FICLONE when supported
+             (default: [".zig-cache", "target", "node_modules"]; [] disables)
 
 Metadata is written to .wt/worktree.json inside the new worktree.
 If .wt/hooks/post-create exists and is executable, it runs in WT_PATH with
@@ -98,23 +92,22 @@ exit rolls back the worktree (and newly created branch). --json and --switch
 are mutually exclusive.
 
 JSON output (--json):
-  {"name", "agent_id", "id", "path", "branch", "from", "backend"}
+  {"name", "agent_id", "id", "path", "branch", "from"}
 
 Examples:
   wt create --json                                   # Create and parse path/id
   wt create --name feat-auth --from-branch main      # Custom name + base branch
   wt create --branch feat/auth --path /tmp/wt-auth   # Custom branch + explicit path
-  wt create --with-changes --backend reflink         # Carry uncommitted changes
-  wt create --no-copy -s                             # Skip warm caches, print path
+  wt create --with-changes                           # Carry uncommitted changes
+  wt create --no-copy -s                             # Skip seeding, print path
 
-See also: wt ls, wt info, wt merge, wt remove`,
+See also: wt seed, wt ls, wt info, wt merge, wt remove`,
 		Exec: func(ctx context.Context, _ io.Reader, stdout, stderr io.Writer, _ []string) error {
 			opts := createOptions{}
 			opts.customName, _ = flags.GetString("name")
 			opts.customBranch, _ = flags.GetString("branch")
 			opts.customPath, _ = flags.GetString("path")
 			opts.fromBranch, _ = flags.GetString("from-branch")
-			opts.backend, _ = flags.GetString("backend")
 			opts.withChanges, _ = flags.GetBool("with-changes")
 			opts.noCopy, _ = flags.GetBool("no-copy")
 			opts.jsonOutput, _ = flags.GetBool("json")
@@ -166,42 +159,16 @@ func ensureWorktreeExcluded(gitCommonDir string) string {
 func execCreate(
 	ctx context.Context,
 	stdout, stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	opts *createOptions,
-) error {
-	return execCreateWithHooks(ctx, stdout, stderr, cfg, git, env, opts, defaultBackendHooks())
-}
-
-func execCreateWithHooks(
-	ctx context.Context,
-	stdout, stderr io.Writer,
-	cfg Config,
-	git *Git,
-	env map[string]string,
-	opts *createOptions,
-	hooks backendHooks,
 ) error {
 	if opts.customName != "" {
 		err := validateWorktreeName(opts.customName)
 		if err != nil {
 			return err
 		}
-	}
-
-	requestedBackend := opts.backend
-	if requestedBackend == "" {
-		requestedBackend = cfg.Backend
-	}
-
-	if requestedBackend == "" {
-		requestedBackend = backendAuto
-	}
-
-	err := validateBackendMode(requestedBackend)
-	if err != nil {
-		return err
 	}
 
 	repo, err := openRepoContext(ctx, cfg, git, env)
@@ -292,16 +259,6 @@ func execCreateWithHooks(
 		return fmt.Errorf("cannot create target directory: %w", err)
 	}
 
-	zfs := NewZFSRunner(env)
-
-	probeRepo := repo
-	probeRepo.baseDir = targetParentDir
-
-	resolvedBackend, zfsInfo, err := selectBackend(ctx, requestedBackend, zfs, hooks, probeRepo)
-	if err != nil {
-		return err
-	}
-
 	lock, err := acquireRepoLock(
 		ctx,
 		worktreeLockPath(repo.gitCommonDir),
@@ -364,19 +321,14 @@ func execCreateWithHooks(
 		ID:         nextID,
 		Branch:     branch,
 		BaseBranch: baseBranch,
-		Backend:    resolvedBackend,
 		Created:    time.Now().UTC(),
 	}
 
-	err = materializeWorktreeByBackend(
+	err = materializeWorktree(
 		ctx,
-		zfs,
+		stderr,
 		git,
-		hooks,
 		repo,
-		zfsInfo,
-		requestedBackend,
-		targetParentDir,
 		srcWorktreeRoot,
 		wtPath,
 		branch,
@@ -384,7 +336,7 @@ func execCreateWithHooks(
 		useExistingBranch,
 		info,
 		lock,
-		cfg.Copy,
+		cfg,
 		opts,
 	)
 	if err != nil {
@@ -399,7 +351,6 @@ func execCreateWithHooks(
 	if err != nil {
 		return rollbackCreatedWorktree(
 			ctx,
-			zfs,
 			git,
 			repo.mainRepoRoot,
 			wtPath,
@@ -426,85 +377,20 @@ func execCreateWithHooks(
 	fprintf(stdout, "  path:        %s\n", wtPath)
 	fprintf(stdout, "  branch:      %s\n", branch)
 	fprintf(stdout, "  from:        %s\n", baseBranch)
-	fprintf(stdout, "  backend:     %s\n", info.Backend)
 
 	return nil
 }
 
-func materializeWorktreeByBackend(
+func materializeWorktree(
 	ctx context.Context,
-	zfs *ZFSRunner,
-	git *Git,
-	hooks backendHooks,
-	repo repoContext,
-	zfsInfo zfsPlan,
-	requestedBackend, targetParentDir, srcWorktreeRoot, wtPath, branch, baseBranch string,
-	useExistingBranch bool,
-	info *WorktreeInfo,
-	lock *repoLock,
-	copyPaths []string,
-	opts *createOptions,
-) error {
-	switch info.Backend {
-	case backendZFS:
-		allowPrompt := requestedBackend == backendZFS
-
-		err := materializeZFSWorktree(
-			ctx,
-			zfs,
-			git,
-			repo,
-			zfsInfo,
-			srcWorktreeRoot,
-			wtPath,
-			branch,
-			baseBranch,
-			useExistingBranch,
-			info,
-			lock,
-			copyPaths,
-			opts,
-			allowPrompt,
-		)
-		if err == nil {
-			return nil
-		}
-
-		// In auto mode, if zfs snapshot/clone fails due to privilege/sandbox limits
-		// before attaching git metadata, degrade cleanly to reflink or git.
-		if requestedBackend == backendAuto && info.ZFS == nil && isZFSPermissionError(err.Error(), err) {
-			if hooks.probeReflink(repo.mainRepoRoot, repo.gitCommonDir, targetParentDir) {
-				info.Backend = backendReflink
-
-				return materializeReflinkWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, branch, baseBranch, useExistingBranch, info, lock, copyPaths, opts)
-			}
-
-			info.Backend = backendGit
-
-			return materializeGitWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, branch, baseBranch, useExistingBranch, info, lock, copyPaths, opts)
-		}
-
-		return err
-
-	case backendReflink:
-		return materializeReflinkWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, branch, baseBranch, useExistingBranch, info, lock, copyPaths, opts)
-
-	default:
-		info.Backend = backendGit
-
-		return materializeGitWorktree(ctx, git, repo, srcWorktreeRoot, wtPath, branch, baseBranch, useExistingBranch, info, lock, copyPaths, opts)
-	}
-}
-
-func materializeGitWorktree(
-	ctx context.Context,
+	stderr io.Writer,
 	git *Git,
 	repo repoContext,
 	srcWorktreeRoot, wtPath, branch, baseBranch string,
 	useExistingBranch bool,
 	info *WorktreeInfo,
 	lock *repoLock,
-	copyPaths []string,
+	cfg *Config,
 	opts *createOptions,
 ) error {
 	var err error
@@ -524,7 +410,6 @@ func materializeGitWorktree(
 	if err != nil {
 		return rollbackCreatedWorktree(
 			ctx,
-			nil,
 			git,
 			repo.mainRepoRoot,
 			wtPath,
@@ -536,10 +421,10 @@ func materializeGitWorktree(
 
 	_ = lock.Close()
 
-	if !opts.noCopy && len(copyPaths) > 0 {
-		err = copyConfiguredPaths(ctx, repo.mainRepoRoot, wtPath, copyPaths)
+	if !opts.noCopy {
+		err = seedWorktree(ctx, stderr, repo.mainRepoRoot, wtPath, cfg.Copy, cfg.Caches)
 		if err != nil {
-			return rollbackCreatedWorktree(ctx, nil, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
+			return rollbackCreatedWorktree(ctx, git, repo.mainRepoRoot, wtPath, info, deleteBranchOnRollback, err)
 		}
 	}
 
@@ -548,7 +433,6 @@ func materializeGitWorktree(
 		if err != nil {
 			return rollbackCreatedWorktree(
 				ctx,
-				nil,
 				git,
 				repo.mainRepoRoot,
 				wtPath,
@@ -599,7 +483,6 @@ type jsonCreateOutput struct {
 	Path    string `json:"path"`
 	Branch  string `json:"branch"`
 	From    string `json:"from"`
-	Backend string `json:"backend"`
 }
 
 func outputCreateJSON(output io.Writer, info *WorktreeInfo, path string) error {
@@ -610,7 +493,6 @@ func outputCreateJSON(output io.Writer, info *WorktreeInfo, path string) error {
 		Path:    path,
 		Branch:  effectiveWorktreeBranch(info),
 		From:    info.BaseBranch,
-		Backend: effectiveWorktreeBackend(info.Backend),
 	}
 
 	enc := json.NewEncoder(output)

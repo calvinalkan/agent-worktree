@@ -61,12 +61,23 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 
 	git := NewGit(envSlice)
 
-	// Load config (handles --cwd resolution internally)
-	cfg, err := LoadConfig(ctx, git, LoadConfigInput{
+	configInput := LoadConfigInput{
 		WorkDirOverride: *flagCwd,
 		ConfigPath:      *flagConfig,
 		Env:             env,
-	})
+	}
+
+	commandAndArgs := globalFlags.Args()
+
+	// Fast-path `wt seed` so Git post-checkout hook guards (WT_IN_WT=1,
+	// branch/file switches) return in-process without spawning git in LoadConfig,
+	// and so hook-mode config errors log a warning and still exit 0.
+	if !*flagHelp && len(commandAndArgs) > 0 && commandAndArgs[0] == "seed" {
+		return runCommandWithSignals(ctx, cancel, stdin, stdout, stderr, sigCh, SeedCmd(git, configInput, env), commandAndArgs[1:])
+	}
+
+	// Load config (handles --cwd resolution internally)
+	cfg, err := LoadConfig(ctx, git, configInput)
 	if err != nil {
 		fprintError(stderr, err)
 
@@ -75,12 +86,13 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 
 	// Create all commands
 	commands := []*Command{
-		CreateCmd(cfg, git, env),
-		LsCmd(cfg, git, env),
-		InfoCmd(cfg, git, env),
-		RemoveCmd(cfg, git, env),
-		MergeCmd(cfg, git, env),
-		PushCmd(cfg, git, env),
+		CreateCmd(&cfg, git, env),
+		SeedCmd(git, configInput, env),
+		LsCmd(&cfg, git, env),
+		InfoCmd(&cfg, git, env),
+		RemoveCmd(&cfg, git, env),
+		MergeCmd(&cfg, git, env),
+		PushCmd(&cfg, git, env),
 		InitCmd(),
 	}
 
@@ -91,8 +103,6 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 			commandMap[alias] = cmd
 		}
 	}
-
-	commandAndArgs := globalFlags.Args()
 
 	// Show help: explicit --help or bare `wt` with no args
 	if *flagHelp || len(commandAndArgs) == 0 {
@@ -117,11 +127,23 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, args []string, env map[strin
 		return 1
 	}
 
+	return runCommandWithSignals(ctx, cancel, stdin, stdout, stderr, sigCh, cmd, commandAndArgs[1:])
+}
+
+func runCommandWithSignals(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	sigCh <-chan os.Signal,
+	cmd *Command,
+	args []string,
+) int {
 	// Run command in goroutine so we can handle signals
 	done := make(chan int, 1)
 
 	go func() {
-		done <- cmd.Run(ctx, stdin, stdout, stderr, commandAndArgs[1:])
+		done <- cmd.Run(ctx, stdin, stdout, stderr, args)
 	}()
 
 	// Handle nil sigCh for tests
@@ -259,11 +281,14 @@ func printUsage(output io.Writer, commands []*Command) {
 	fprintln(output, "    commands require write access to the shared .git directory.")
 	fprintln(output)
 	fprintln(output, "Config & Hooks:")
-	fprintln(output, "  • Config precedence: --config > <repo>/.wt/config.json >")
-	fprintln(output, "    $XDG_CONFIG_HOME/wt/config.json (or ~/.config/wt/config.json) > defaults.")
-	fprintln(output, `  • Config keys: {"base": "~/code/worktrees", "backend": "auto", "copy": []}.`)
-	fprintln(output, "  • Hooks: executable <repo>/.wt/hooks/post-create (non-zero rolls back) and")
-	fprintln(output, "    pre-delete (non-zero aborts), run with PWD=$WT_PATH and env WT_ID,")
+	fprintln(output, "  • Config precedence: --config > <worktree>/.wt/config.json >")
+	fprintln(output, "    <main-repo>/.wt/config.json > $XDG_CONFIG_HOME/wt/config.json")
+	fprintln(output, "    (or ~/.config/wt/config.json) > defaults.")
+	fprintln(output, `  • Config keys: {"base": "~/code/worktrees", "copy": [], "caches": [".zig-cache", "target", "node_modules"]}.`)
+	fprintln(output, "  • Global Git 2.54+ hook (seeds plain 'git worktree add' automatically):")
+	fprintln(output, `    [hook "wt-seed"] event = post-checkout, command = wt seed`)
+	fprintln(output, "  • Lifecycle hooks: executable <repo>/.wt/hooks/post-create (non-zero rolls back)")
+	fprintln(output, "    and pre-delete (non-zero aborts), run with PWD=$WT_PATH and env WT_ID,")
 	fprintln(output, "    WT_AGENT_ID, WT_NAME, WT_PATH, WT_BASE_BRANCH, WT_REPO_ROOT.")
 	fprintln(output)
 	fprintln(output, "Run 'wt <command> --help' for more information on a command.")
@@ -271,9 +296,9 @@ func printUsage(output io.Writer, commands []*Command) {
 
 // Config holds the application configuration.
 type Config struct {
-	Base    string   `json:"base"`
-	Backend string   `json:"backend,omitempty"`
-	Copy    []string `json:"copy,omitempty"`
+	Base   string   `json:"base"`
+	Copy   []string `json:"copy,omitempty"`
+	Caches []string `json:"caches,omitempty"`
 
 	// Resolved paths (computed, not serialized)
 	EffectiveCwd string `json:"-"` // Absolute working directory (from -C flag or os.Getwd)
@@ -282,8 +307,8 @@ type Config struct {
 // DefaultConfig returns the default configuration.
 func DefaultConfig() Config {
 	return Config{
-		Base:    "~/code/worktrees",
-		Backend: backendAuto,
+		Base:   "~/code/worktrees",
+		Caches: []string{".zig-cache", "target", "node_modules"},
 	}
 }
 
@@ -296,84 +321,60 @@ type LoadConfigInput struct {
 
 // LoadConfig loads configuration with the following precedence (highest first):
 // 1. --config flag (explicit path) - if provided, uses ONLY this file
-// 2. Project config: .wt/config.json in repository root
+// 2. Project config: .wt/config.json in worktree root (falling back to main repo root)
 // 3. User config: $XDG_CONFIG_HOME/wt/config.json or ~/.config/wt/config.json
 // 4. Built-in defaults
 //
 // Project and user configs are merged, with project taking precedence.
 func LoadConfig(ctx context.Context, git *Git, input LoadConfigInput) (Config, error) {
-	// Resolve effective working directory
-	workDir := input.WorkDirOverride
-	if workDir == "" {
-		var err error
-
-		workDir, err = os.Getwd()
-		if err != nil {
-			return Config{}, fmt.Errorf("cannot get working directory: %w", err)
-		}
+	workDir, err := filepath.Abs(input.WorkDirOverride)
+	if err != nil {
+		return Config{}, fmt.Errorf("cannot get working directory: %w", err)
 	}
 
-	// Make workDir absolute
-	if !filepath.IsAbs(workDir) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return Config{}, fmt.Errorf("cannot get working directory: %w", err)
-		}
+	cfg := DefaultConfig()
 
-		workDir = filepath.Join(cwd, workDir)
-	}
-
-	// If explicit config path provided, use ONLY that file
 	if input.ConfigPath != "" {
 		configPath := input.ConfigPath
 		if !filepath.IsAbs(configPath) {
 			configPath = filepath.Join(workDir, configPath)
 		}
 
-		cfg, err := loadConfigFile(configPath)
+		_, err = mergeConfigFile(&cfg, configPath)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				cfg = DefaultConfig()
-				cfg.EffectiveCwd = workDir
-
-				return cfg, nil
-			}
-
 			return Config{}, err
 		}
 
-		cfg = applyConfigDefaults(cfg)
 		cfg.EffectiveCwd = workDir
 
 		return cfg, nil
 	}
 
-	// Start with defaults
-	cfg := DefaultConfig()
-
-	// Load user config (lowest precedence after defaults)
 	userConfigPath := getUserConfigPath(input.Env)
 	if userConfigPath != "" {
-		userCfg, loadErr := loadConfigFile(userConfigPath)
-		if loadErr == nil {
-			cfg = mergeConfigs(cfg, userCfg)
-		} else if !errors.Is(loadErr, os.ErrNotExist) {
-			// File exists but is invalid - this is an error
-			return Config{}, loadErr
+		_, err = mergeConfigFile(&cfg, userConfigPath)
+		if err != nil {
+			return Config{}, err
 		}
 	}
 
-	// Load project config (higher precedence than user config)
+	// Load project config, falling back to mainRepoRoot/.wt/config.json when
+	// running inside a linked worktree without its own .wt/config.json.
 	repoRoot, err := git.RepoRoot(ctx, workDir)
 	if err == nil {
-		projectConfigPath := filepath.Join(repoRoot, ".wt", "config.json")
+		found, mergeErr := mergeConfigFile(&cfg, filepath.Join(repoRoot, ".wt", "config.json"))
+		if mergeErr != nil {
+			return Config{}, mergeErr
+		}
 
-		projectCfg, loadErr := loadConfigFile(projectConfigPath)
-		if loadErr == nil {
-			cfg = mergeConfigs(cfg, projectCfg)
-		} else if !errors.Is(loadErr, os.ErrNotExist) {
-			// File exists but is invalid - this is an error
-			return Config{}, loadErr
+		if !found {
+			commonDir, commonErr := git.GitCommonDir(ctx, workDir)
+			if commonErr == nil && filepath.Base(commonDir) == gitDirName {
+				_, mergeErr = mergeConfigFile(&cfg, filepath.Join(filepath.Dir(commonDir), ".wt", "config.json"))
+				if mergeErr != nil {
+					return Config{}, mergeErr
+				}
+			}
 		}
 	}
 
@@ -382,61 +383,47 @@ func LoadConfig(ctx context.Context, git *Git, input LoadConfigInput) (Config, e
 	return cfg, nil
 }
 
-// loadConfigFile loads and parses a config file.
-func loadConfigFile(path string) (Config, error) {
+func mergeConfigFile(dst *Config, path string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("reading config %s: %w", path, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("reading config %s: %w", path, err)
 	}
 
-	var cfg Config
+	var override Config
 
-	err = json.Unmarshal(data, &cfg)
+	err = json.Unmarshal(data, &override)
 	if err != nil {
-		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
+		return false, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 
-	err = validateBackendMode(cfg.Backend)
-	if err != nil {
-		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
-	}
+	*dst = mergeConfigs(dst, &override)
 
-	return cfg, nil
+	return true, nil
 }
 
 // mergeConfigs merges override into base, with override taking precedence.
-// Empty/zero values in override do not override base values.
-func mergeConfigs(base, override Config) Config {
-	result := base
+// Empty/nil values in override inherit base values, while explicit empty slices
+// (such as "caches": []) override base slices.
+func mergeConfigs(base, override *Config) Config {
+	result := *base
 
 	if override.Base != "" {
 		result.Base = override.Base
-	}
-
-	if override.Backend != "" {
-		result.Backend = override.Backend
 	}
 
 	if override.Copy != nil {
 		result.Copy = slices.Clone(override.Copy)
 	}
 
+	if override.Caches != nil {
+		result.Caches = slices.Clone(override.Caches)
+	}
+
 	return result
-}
-
-// applyConfigDefaults fills in missing fields with default values.
-func applyConfigDefaults(cfg Config) Config {
-	defaults := DefaultConfig()
-
-	if cfg.Base == "" {
-		cfg.Base = defaults.Base
-	}
-
-	if cfg.Backend == "" {
-		cfg.Backend = defaults.Backend
-	}
-
-	return cfg
 }
 
 // getUserConfigPath returns the user config path.

@@ -9,12 +9,26 @@ This document describes the implementation approach for `wt`, a git worktree man
 ## Project Structure
 
 ```
-wt/
-├── main.go         # Entry point, Run(), config, helpers
-├── command.go      # Command struct and helpers
-├── create.go       # CreateCmd()
-├── list.go         # ListCmd()
-└── delete.go       # DeleteCmd()
+cmd/wt/
+├── main.go               # Entry point, signal setup, calls Run()
+├── cmd_run.go            # Run(), global flags, Config loading, command dispatch
+├── command.go            # Command struct and help/execution helpers
+├── cmd_create.go         # CreateCmd() (git worktree add + seedWorktree + hooks)
+├── cmd_seed.go           # SeedCmd() and shared worktree seeding entrypoint
+├── cmd_list.go           # LsCmd()
+├── cmd_info.go           # InfoCmd()
+├── cmd_remove.go         # RemoveCmd()
+├── cmd_merge.go          # MergeCmd()
+├── cmd_push.go           # PushCmd()
+├── cmd_init.go           # InitCmd()
+├── copy.go               # Path copying and bounded CoW cache tree cloning
+├── copy_ficlone_linux.go # Linux FICLONE ioctl and 16 KiB same-FS CoW probe
+├── copy_ficlone_other.go # Non-Linux tryFiclone / probeReflinkSupport stubs
+├── git.go                # Git CLI wrapper (sets WT_IN_WT=1 on worktree add)
+├── hooks.go              # Lifecycle hook runner (post-create, pre-delete)
+├── lock.go               # File-based flock synchronization
+├── names.go              # Adjective-animal agent_id generation
+└── worktree.go           # Worktree metadata, discovery, and cleanup
 ```
 
 Single package (`package main`), flat structure.
@@ -29,24 +43,6 @@ Single package (`package main`), flat structure.
 | Standard library only otherwise | |
 
 Go version: 1.25+
-
----
-
-## Filesystem Abstraction
-
-Do not use `os` package functions for filesystem operations directly. These are forbidden by linter rules. Instead, use the `fs.FS` interface abstraction from `github.com/calvinalkan/agent-task/pkg/fs`.
-
-**Forbidden:** `os.Open`, `os.Create`, `os.OpenFile`, `os.ReadFile`, `os.ReadDir`, `os.Mkdir`, `os.MkdirAll`, `os.Stat`, `os.Remove`, `os.RemoveAll`, `os.Rename`, `os.WriteFile`
-
-**Use instead:** Pass an `fs.FS` instance and call methods like `fsys.Open()`, `fsys.ReadFile()`, `fsys.MkdirAll()`, etc.
-
-For the interface definition, always depend on `fs.FS`, never on the concrete `fs.Real` type.
-
-To view the interface documentation:
-
-```sh
-go doc github.com/calvinalkan/agent-task/pkg/fs FS
-```
 
 ---
 
@@ -243,27 +239,32 @@ func execCreate(ctx context.Context, stdout, stderr io.Writer, cfg Config, fs *f
 
 ```go
 type Config struct {
-    Base string `json:"base"`
-    
+    Base   string   `json:"base"`
+    Copy   []string `json:"copy,omitempty"`
+    Caches []string `json:"caches,omitempty"`
+
     // Resolved paths (computed, not serialized)
     EffectiveCwd string `json:"-"` // Absolute working directory (from -C flag or os.Getwd)
 }
 ```
 
-### Loading
+### Loading & Precedence
 
-1. If `-c` flag provided, use that path
-2. Otherwise use `~/.config/wt/config.json`
-3. If file doesn't exist, use defaults
-4. If file exists but invalid JSON, return error
+1. If `-c` / `--config` flag is provided, load only that file (filling unset `Base` / `nil` `Caches` from defaults).
+2. Otherwise start from `DefaultConfig()` (`Base: "~/code/worktrees"`, `Caches: [".zig-cache", "target", "node_modules"]`, `Copy: nil`).
+3. Merge `$XDG_CONFIG_HOME/wt/config.json` (or `~/.config/wt/config.json`) if present.
+4. Merge `<worktree-root>/.wt/config.json` if present. When running inside a linked worktree where `<worktree-root>/.wt/config.json` does not exist, fall back to `<main-repo-root>/.wt/config.json` so untracked project configs apply during `wt seed`.
+5. Omitted list keys (`nil`) inherit lower-precedence values, whereas explicit empty slices (`"caches": []`) disable inherited defaults.
 
-### Defaults
+---
 
-```go
-var defaultConfig = Config{
-    Base: "~/code/worktrees",
-}
-```
+## Worktree Seeding (`wt seed` & `wt create`)
+
+- `wt create` passes `WT_IN_WT=1` in the `git worktree add` environment so global `post-checkout` hooks no-op, and calls `seedWorktree` directly before `.wt/hooks/post-create` unless `--no-copy` is passed.
+- `Run()` dispatches `wt seed` before `LoadConfig` so `WT_IN_WT=1` and non-null `post-checkout` guards exit `0` in-process without spawning `git`, and 3-arg hook errors warn to stderr and exit `0`.
+- `probeReflinkSupport` writes and `Sync()`s a 16 KiB random probe file in `<main>/.git` and tests `FICLONE` into `<wt>` (returning `false` on `EOPNOTSUPP` or cross-mount `EXDEV`).
+- `cloneCacheTree` uses `filepath.WalkDir` + a bounded worker pool (`min(GOMAXPROCS, 8)`), falling back to `io.Copy` only for files `<= 128 KiB` (handling OpenZFS `feature@embedded_data` inline blocks), confining symlinks via `os.OpenRoot`, and removing partial destination cache directories on failure.
+- `WorktreeInfo` unmarshals `.wt/worktree.json` via `encoding/json` without `DisallowUnknownFields`, ignoring legacy `"backend"` and `"zfs"` keys.
 
 ---
 

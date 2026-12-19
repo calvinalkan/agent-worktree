@@ -32,23 +32,17 @@ var (
 	errMergeConflict            = errors.New("conflict during rebase")
 )
 
-// ZFSWorktreeInfo stores dataset metadata for worktrees backed by ZFS clones.
-type ZFSWorktreeInfo struct {
-	Dataset  string `json:"dataset"`
-	Snapshot string `json:"snapshot"`
-}
-
 // WorktreeInfo holds metadata for a wt-managed worktree.
 // Stored in .wt/worktree.json within each worktree.
+// Unknown fields from legacy metadata files (such as "backend" or "zfs") are
+// ignored during JSON unmarshaling so existing worktrees remain compatible.
 type WorktreeInfo struct {
-	Name       string           `json:"name"`
-	AgentID    string           `json:"agent_id"`
-	ID         int              `json:"id"`
-	Branch     string           `json:"branch,omitempty"`
-	BaseBranch string           `json:"base_branch"`
-	Backend    string           `json:"backend,omitempty"`
-	ZFS        *ZFSWorktreeInfo `json:"zfs,omitempty"`
-	Created    time.Time        `json:"created"`
+	Name       string    `json:"name"`
+	AgentID    string    `json:"agent_id"`
+	ID         int       `json:"id"`
+	Branch     string    `json:"branch,omitempty"`
+	BaseBranch string    `json:"base_branch"`
+	Created    time.Time `json:"created"`
 }
 
 // effectiveWorktreeBranch returns the branch stored in info, falling back to Name
@@ -81,17 +75,13 @@ type repoContext struct {
 
 // openRepoContext resolves the main repository root, shared git directory,
 // and worktree base directory for the current invocation.
-func openRepoContext(ctx context.Context, cfg Config, git *Git, env map[string]string) (repoContext, error) {
-	mainRepoRoot, err := git.MainRepoRoot(ctx, cfg.EffectiveCwd)
+func openRepoContext(ctx context.Context, cfg *Config, git *Git, env map[string]string) (repoContext, error) {
+	gitCommonDir, err := git.GitCommonDir(ctx, cfg.EffectiveCwd)
 	if err != nil {
 		return repoContext{}, err
 	}
 
-	gitCommonDir, err := git.GitCommonDir(ctx, cfg.EffectiveCwd)
-	if err != nil {
-		return repoContext{}, fmt.Errorf("cannot determine git directory: %w", err)
-	}
-
+	mainRepoRoot := filepath.Dir(gitCommonDir)
 	baseDir := resolveWorktreeBaseDir(cfg, mainRepoRoot, env)
 
 	return repoContext{
@@ -232,7 +222,7 @@ func getRepoName(repoRoot string) string {
 // If base is relative:
 //
 //	<main-repo-root>/<base>/<worktree-name>
-func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string, env map[string]string) string {
+func resolveWorktreePath(cfg *Config, mainRepoRoot, worktreeName string, env map[string]string) string {
 	base := ExpandPath(cfg.Base, env)
 
 	if IsAbsolutePath(cfg.Base) {
@@ -245,7 +235,7 @@ func resolveWorktreePath(cfg Config, mainRepoRoot, worktreeName string, env map[
 }
 
 // resolveWorktreeBaseDir returns the directory containing worktrees for a repo.
-func resolveWorktreeBaseDir(cfg Config, mainRepoRoot string, env map[string]string) string {
+func resolveWorktreeBaseDir(cfg *Config, mainRepoRoot string, env map[string]string) string {
 	base := ExpandPath(cfg.Base, env)
 
 	if IsAbsolutePath(cfg.Base) {
@@ -695,23 +685,13 @@ func rebaseOnto(ctx context.Context, git *Git, wtPath, targetRef, retryCmd strin
 // after a setup failure. Pre-existing branches checked out via --branch are preserved.
 func rollbackCreatedWorktree(
 	ctx context.Context,
-	zfs *ZFSRunner,
 	git *Git,
 	mainRepoRoot, wtPath string,
 	info *WorktreeInfo,
 	deleteBranch bool,
 	cause error,
 ) error {
-	var rmErr error
-
-	if info != nil && info.Backend == backendZFS && info.ZFS != nil && zfs != nil {
-		zfsErr := zfs.destroyCloneAndSnapshot(ctx, info.ZFS.Dataset, info.ZFS.Snapshot)
-		_ = os.RemoveAll(wtPath)
-		pruneErr := git.WorktreePrune(ctx, mainRepoRoot)
-		rmErr = errors.Join(zfsErr, pruneErr)
-	} else {
-		rmErr = git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
-	}
+	rmErr := git.WorktreeRemove(ctx, mainRepoRoot, wtPath, true)
 
 	var brErr error
 
@@ -725,12 +705,11 @@ func rollbackCreatedWorktree(
 	return errors.Join(cause, rmErr, brErr)
 }
 
-// CleanupWorktree runs pre-delete hooks, removes the worktree (using ZFS dataset teardown
-// when created with the zfs backend), optionally deletes its branch, and prunes metadata.
+// CleanupWorktree runs pre-delete hooks, removes the worktree, optionally deletes
+// its branch, and prunes stale worktree metadata.
 func CleanupWorktree(
 	ctx context.Context,
 	stderr io.Writer,
-	zfs *ZFSRunner,
 	git *Git,
 	hookRunner *HookRunner,
 	info *WorktreeInfo,
@@ -751,28 +730,14 @@ func CleanupWorktree(
 		}
 	}
 
-	var pruneErr error
-
-	if info.Backend == backendZFS && info.ZFS != nil && zfs != nil {
-		err = zfs.destroyCloneAndSnapshot(ctx, info.ZFS.Dataset, info.ZFS.Snapshot)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errRemovingWorktreeFailed, err)
-		}
-
-		_ = os.RemoveAll(wtPath)
-		fprintln(stderr, "Removed worktree:", wtPath)
-
-		pruneErr = git.WorktreePrune(ctx, mainRepoRoot)
-	} else {
-		err = git.WorktreeRemove(ctx, mainRepoRoot, wtPath, force)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errRemovingWorktreeFailed, err)
-		}
-
-		fprintln(stderr, "Removed worktree:", wtPath)
-
-		pruneErr = git.WorktreePrune(ctx, mainRepoRoot)
+	err = git.WorktreeRemove(ctx, mainRepoRoot, wtPath, force)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRemovingWorktreeFailed, err)
 	}
+
+	fprintln(stderr, "Removed worktree:", wtPath)
+
+	pruneErr := git.WorktreePrune(ctx, mainRepoRoot)
 
 	var branchErr error
 

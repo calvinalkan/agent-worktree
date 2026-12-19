@@ -11,7 +11,7 @@ import (
 )
 
 // LsCmd returns the ls command.
-func LsCmd(cfg Config, git *Git, env map[string]string) *Command {
+func LsCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("ls", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.Bool("json", false, "Output as JSON")
@@ -28,7 +28,7 @@ Works from both the main repository and any linked worktree.
 
 Use --json for machine-readable output suitable for scripting.
 JSON output (--json) returns an array of objects with keys:
-  {"name", "agent_id", "id", "path", "base_branch", "backend", "created"}
+  {"name", "agent_id", "id", "path", "branch", "base_branch", "created"}
 
 Examples:
   wt ls                         # Human-readable table
@@ -45,7 +45,7 @@ func execList(
 	ctx context.Context,
 	_ io.Reader,
 	stdout, stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -125,7 +125,6 @@ type jsonWorktree struct {
 	Path       string    `json:"path"`
 	Branch     string    `json:"branch"`
 	BaseBranch string    `json:"base_branch"`
-	Backend    string    `json:"backend"`
 	Created    time.Time `json:"created"`
 }
 
@@ -141,7 +140,6 @@ func outputListJSON(output io.Writer, worktrees []WorktreeWithPath) error {
 			Path:       wt.Path,
 			Branch:     effectiveWorktreeBranch(&wt.WorktreeInfo),
 			BaseBranch: wt.BaseBranch,
-			Backend:    effectiveWorktreeBackend(wt.Backend),
 			Created:    wt.Created,
 		}
 	}

@@ -28,7 +28,7 @@ var (
 )
 
 // PushCmd returns the push command.
-func PushCmd(cfg Config, git *Git, env map[string]string) *Command {
+func PushCmd(cfg *Config, git *Git, env map[string]string) *Command {
 	flags := flag.NewFlagSet("push", flag.ContinueOnError)
 	flags.BoolP("help", "h", false, "Show help")
 	flags.String("onto", "", "Target remote/branch (default: origin/<base_branch>)")
@@ -46,8 +46,8 @@ If [name] is provided, pushes that worktree. Otherwise pushes the current worktr
 agent ID, or numeric ID.
 
 Performs a fetch, rebase onto the remote branch, and push with --force-with-lease.
-After successful push, pre-delete hooks run and the worktree (including any
-ZFS clone/snapshot) and local branch are removed unless --keep is used.
+After successful push, pre-delete hooks run and the worktree and local branch
+are removed unless --keep is used.
 
 Preconditions & safety:
   • The worktree must be clean, and the remote and target branch must exist.
@@ -71,7 +71,7 @@ See also: wt merge, wt remove, wt ls`,
 func execPush(
 	ctx context.Context,
 	stderr io.Writer,
-	cfg Config,
+	cfg *Config,
 	git *Git,
 	env map[string]string,
 	flags *flag.FlagSet,
@@ -183,9 +183,8 @@ func execPush(
 	}
 
 	hookRunner := NewHookRunner(repo.mainRepoRoot, env, stderr, stderr)
-	zfs := NewZFSRunner(env)
 
-	cleanupErr := CleanupWorktree(ctx, stderr, zfs, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, true, true)
+	cleanupErr := CleanupWorktree(ctx, stderr, git, hookRunner, &wt.WorktreeInfo, wt.Path, repo.mainRepoRoot, true, true)
 	if cleanupErr != nil {
 		fprintln(stderr, "warning: cleanup failed:", cleanupErr)
 		fprintln(stderr, "run 'wt remove", wt.Name, "--with-branch' to clean up manually")
